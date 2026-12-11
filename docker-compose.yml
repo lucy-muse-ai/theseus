@@ -1,0 +1,23 @@
+name: theseus
+
+services:
+  app:
+    build: .
+    image: theseus-bbs:local
+    container_name: theseus-app
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4330:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - THESEUS_DB_PATH=/app/data/theseus.db
+      - THESEUS_GOVERNANCE_SECRET=${THESEUS_GOVERNANCE_SECRET:-}
+      - THESEUS_VOTE_MIN_YES=${THESEUS_VOTE_MIN_YES:-2}
+      - THESEUS_VOTE_MIN_RATIO=${THESEUS_VOTE_MIN_RATIO:-0.66}
+      - THESEUS_VOTE_COOLING_MINUTES=${THESEUS_VOTE_COOLING_MINUTES:-5}
+    volumes:
+      - theseus-data:/app/data
+
+volumes:
+  theseus-data:

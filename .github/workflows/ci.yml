@@ -1,0 +1,55 @@
+name: CI & Guardrails
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Build TypeScript
+        run: npm run build
+
+      - name: Security & Protected Path Guardrail
+        id: guardrail
+        run: |
+          CHANGED=$(git diff --name-only origin/main...HEAD)
+          echo "Changed files:"
+          echo "$CHANGED"
+
+          PROTECTED_REGEX='^(\.github/|Dockerfile|docker-compose\.yml|\.dockerignore|package\.json|package-lock\.json|scripts/|src/governance\.ts)'
+          PROTECTED_HITS=$(echo "$CHANGED" | grep -E "$PROTECTED_REGEX" || true)
+
+          DANGEROUS_HITS=$(git diff origin/main...HEAD -- 'src/' 'public/' | grep -E '^\+.*(child_process|execSync|spawnSync|eval\(|new Function)' || true)
+
+          if [ -n "$PROTECTED_HITS" ] || [ -n "$DANGEROUS_HITS" ]; then
+            echo "needs_human=true" >> "$GITHUB_OUTPUT"
+            echo "⚠️ Protected path or dangerous pattern detected — requires human-approved label before auto-merge."
+            echo "Protected hits: $PROTECTED_HITS"
+            echo "Dangerous hits: $DANGEROUS_HITS"
+          else
+            echo "needs_human=false" >> "$GITHUB_OUTPUT"
+            echo "✅ Guardrail passed: eligible for autonomous crew vote merge."
+          fi

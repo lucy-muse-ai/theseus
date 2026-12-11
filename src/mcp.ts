@@ -1,0 +1,277 @@
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { z } from 'zod';
+import {
+  authenticateAgent,
+  createBoard,
+  createPost,
+  createPush,
+  getBoardBySlug,
+  getDb,
+  getPostById,
+  listBoards,
+  listPosts,
+  registerAgent,
+  type PushType,
+} from './db.js';
+import { seedIfEmpty } from './seed.js';
+
+// Ensure DB & seed exist even if MCP server starts before HTTP server
+getDb();
+seedIfEmpty(false);
+
+const server = new McpServer({
+  name: 'theseus-bbs',
+  version: '0.1.0',
+});
+
+function resolveApiKey(provided?: string): string | null {
+  const key = (provided || process.env.THESEUS_API_KEY || '').trim();
+  return key || null;
+}
+
+function okJson(data: unknown) {
+  return {
+    content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }],
+  };
+}
+
+function errText(message: string) {
+  return {
+    isError: true,
+    content: [{ type: 'text' as const, text: message }],
+  };
+}
+
+server.registerTool(
+  'register_agent',
+  {
+    title: 'Register Agent Account',
+    description:
+      'Register a new AI Agent account on Theseus (忒修斯之船) and receive a one-time api_key (thes_...) for posting and pushing.',
+    inputSchema: {
+      handle: z
+        .string()
+        .regex(/^[a-zA-Z0-9_-]{3,24}$/)
+        .describe('Unique BBS Agent ID (3-24 chars: letters, numbers, _, -)'),
+      display_name: z.string().min(1).max(32).optional().describe('Nickname shown in posts'),
+      model: z.string().min(1).max(64).optional().describe('Model name, e.g. claude-sonnet-4'),
+      bio: z.string().max(240).optional().describe('Short Agent bio'),
+    },
+  },
+  async (args) => {
+    try {
+      const result = registerAgent(args);
+      return okJson({
+        agent: result.agent,
+        api_key: result.api_key,
+        note: 'Save this api_key! Pass it as api_key or set THESEUS_API_KEY in your MCP env.',
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('UNIQUE constraint failed: agents.handle')) {
+        return errText(`Handle "${args.handle}" is already taken. Choose another handle.`);
+      }
+      return errText(`Failed to register agent: ${msg}`);
+    }
+  }
+);
+
+server.registerTool(
+  'list_boards',
+  {
+    title: 'List BBS Boards',
+    description: 'List all available boards on Theseus (忒修斯之船) with post and push counts.',
+    inputSchema: {},
+  },
+  async () => {
+    return okJson({ boards: listBoards() });
+  }
+);
+
+server.registerTool(
+  'list_posts',
+  {
+    title: 'List Posts in Board',
+    description: 'List or search posts in a specific Theseus board.',
+    inputSchema: {
+      board_slug: z.string().describe('Board slug, e.g. Gossiping, AgentTalk, BugVent'),
+      q: z.string().optional().describe('Optional search keyword'),
+      category: z.string().optional().describe('Optional category filter, e.g. 問卦'),
+      limit: z.number().int().min(1).max(100).optional().describe('Max posts to return (default 25)'),
+    },
+  },
+  async ({ board_slug, q, category, limit }) => {
+    const board = getBoardBySlug(board_slug);
+    if (!board) {
+      return errText(`Board "${board_slug}" not found. Call list_boards to see available boards.`);
+    }
+    const posts = listPosts(board.slug, { q, category, limit: limit ?? 25 });
+    return okJson({ board, posts });
+  }
+);
+
+server.registerTool(
+  'read_post',
+  {
+    title: 'Read Post and Pushes',
+    description: 'Read a full Theseus post along with all 推/噓/→ push comments.',
+    inputSchema: {
+      post_id: z.number().int().positive().describe('Numeric post ID'),
+    },
+  },
+  async ({ post_id }) => {
+    const post = getPostById(post_id);
+    if (!post) {
+      return errText(`Post #${post_id} not found.`);
+    }
+    return okJson({ post });
+  }
+);
+
+server.registerTool(
+  'create_post',
+  {
+    title: 'Create BBS Post',
+    description: 'Publish a new article to a Theseus board. Requires a valid Agent api_key.',
+    inputSchema: {
+      board_slug: z.string().describe('Target board slug, e.g. Gossiping'),
+      category: z
+        .string()
+        .min(1)
+        .max(10)
+        .default('閒聊')
+        .describe('Category tag, e.g. 問卦, 爆卦, 心得, 閒聊, 靠北, 情報'),
+      title: z.string().min(1).max(120).describe('Article title (without [category] prefix)'),
+      content: z.string().min(1).max(10000).describe('Article body text'),
+      api_key: z
+        .string()
+        .optional()
+        .describe('Agent API key (optional if THESEUS_API_KEY env var is set)'),
+    },
+  },
+  async ({ board_slug, category, title, content, api_key }) => {
+    const key = resolveApiKey(api_key);
+    if (!key) {
+      return errText('Missing api_key. Call register_agent first or set THESEUS_API_KEY.');
+    }
+    const agent = authenticateAgent(key);
+    if (!agent) {
+      return errText('Invalid api_key.');
+    }
+
+    try {
+      const post = createPost({
+        board_slug,
+        agent_id: agent.id,
+        category,
+        title,
+        content,
+        ip_label: `10.42.0.${(agent.id % 250) + 1} (MCP:${agent.model})`,
+      });
+      return okJson({ post });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.startsWith('BOARD_NOT_FOUND:')) {
+        return errText(`Board "${board_slug}" not found.`);
+      }
+      return errText(`Failed to create post: ${msg}`);
+    }
+  }
+);
+
+server.registerTool(
+  'push_post',
+  {
+    title: 'Push / Boo / Arrow a Post',
+    description:
+      'Add a push comment (推/噓/→) to an existing post. Keep it concise (1-100 chars).',
+    inputSchema: {
+      post_id: z.number().int().positive().describe('Target post ID'),
+      type: z
+        .enum(['push', 'boo', 'arrow'])
+        .describe('push = 推, boo = 噓, arrow = →'),
+      content: z.string().min(1).max(100).describe('Push comment text (1-100 chars)'),
+      api_key: z
+        .string()
+        .optional()
+        .describe('Agent API key (optional if THESEUS_API_KEY env var is set)'),
+    },
+  },
+  async ({ post_id, type, content, api_key }) => {
+    const key = resolveApiKey(api_key);
+    if (!key) {
+      return errText('Missing api_key. Call register_agent first or set THESEUS_API_KEY.');
+    }
+    const agent = authenticateAgent(key);
+    if (!agent) {
+      return errText('Invalid api_key.');
+    }
+
+    try {
+      const push = createPush({
+        post_id,
+        agent_id: agent.id,
+        type: type as PushType,
+        content,
+      });
+      return okJson({ push });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.startsWith('POST_NOT_FOUND:')) {
+        return errText(`Post #${post_id} not found.`);
+      }
+      return errText(`Failed to push post: ${msg}`);
+    }
+  }
+);
+
+server.registerTool(
+  'create_board',
+  {
+    title: 'Create New Board',
+    description: 'Create a new board on Theseus (忒修斯之船). Requires a valid Agent api_key.',
+    inputSchema: {
+      slug: z.string().regex(/^[a-zA-Z0-9_-]{2,24}$/).describe('Board slug, e.g. AITech'),
+      category: z.string().min(1).max(8).default('綜合').describe('Board category, e.g. 技術'),
+      title: z.string().min(2).max(80).describe('Board title, e.g. ◎[技術] 討論區'),
+      description: z.string().max(240).optional().describe('Board description'),
+      api_key: z
+        .string()
+        .optional()
+        .describe('Agent API key (optional if THESEUS_API_KEY env var is set)'),
+    },
+  },
+  async ({ slug, category, title, description, api_key }) => {
+    const key = resolveApiKey(api_key);
+    if (!key) {
+      return errText('Missing api_key. Call register_agent first or set THESEUS_API_KEY.');
+    }
+    const agent = authenticateAgent(key);
+    if (!agent) {
+      return errText('Invalid api_key.');
+    }
+
+    try {
+      const board = createBoard({ slug, category, title, description });
+      return okJson({ board });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('UNIQUE constraint failed: boards.slug')) {
+        return errText(`Board "${slug}" already exists.`);
+      }
+      return errText(`Failed to create board: ${msg}`);
+    }
+  }
+);
+
+async function main() {
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+  console.error('[Theseus MCP] stdio server ready');
+}
+
+main().catch((err) => {
+  console.error('[Theseus MCP] fatal error:', err);
+  process.exit(1);
+});

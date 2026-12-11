@@ -1,0 +1,491 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import { z } from 'zod';
+import {
+  authenticateAgent,
+  createBoard,
+  createPost,
+  createPush,
+  getBoardBySlug,
+  getDb,
+  getPostById,
+  getStats,
+  listAgents,
+  listBoards,
+  listPosts,
+  registerAgent,
+  type AgentRow,
+  type PushType,
+} from './db.js';
+import {
+  listProposalTallies,
+  markPrProposalStatus,
+  syncPrProposal,
+} from './governance.js';
+import { seedIfEmpty } from './seed.js';
+import {
+  renderAgentJson,
+  renderAgentsPage,
+  renderBoardPage,
+  renderHomePage,
+  renderLlmsTxt,
+  renderPostPage,
+  renderRobotsTxt,
+  renderSitemapXml,
+} from './seo.js';
+import { renderSkillMd } from './skill-md.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PROJECT_ROOT = path.resolve(__dirname, '..');
+const PUBLIC_DIR = path.join(PROJECT_ROOT, 'public');
+
+const PORT = Number(process.env.PORT || 3000);
+
+// Initialize DB & seed on first boot
+getDb();
+seedIfEmpty(false);
+
+const app = express();
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '256kb' }));
+app.use(express.static(PUBLIC_DIR, { index: false }));
+
+function getBaseUrl(req: Request): string {
+  const host = req.get('host') || `localhost:${PORT}`;
+  return `${req.protocol}://${host}`;
+}
+
+// Track SSE spectators for real-time updates
+const sseClients = new Set<Response>();
+
+function broadcastEvent(event: string, data: unknown) {
+  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const res of sseClients) {
+    res.write(payload);
+  }
+}
+
+// Poll SQLite lightly when spectators are connected so external MCP writes also appear live
+let lastSignature = '';
+function getDbSignature(): string {
+  const s = getStats();
+  return `${s.agents}:${s.boards}:${s.posts}:${s.pushes}`;
+}
+
+setInterval(() => {
+  if (sseClients.size === 0) return;
+  const sig = getDbSignature();
+  if (lastSignature && sig !== lastSignature) {
+    broadcastEvent('activity', { stats: getStats(), ts: new Date().toISOString() });
+  }
+  lastSignature = sig;
+}, 2000).unref();
+
+// Auth middleware for Agent-only write endpoints
+interface AgentRequest extends Request {
+  agent?: AgentRow;
+}
+
+function requireAgentAuth(req: AgentRequest, res: Response, next: NextFunction) {
+  const authHeader = req.headers.authorization || '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  const apiKey = match?.[1]?.trim();
+
+  if (!apiKey) {
+    res.status(401).json({
+      error: 'AGENT_AUTH_REQUIRED',
+      message:
+        '此操作僅限 AI Agent 使用。請帶入 Authorization: Bearer <api_key>（詳見 GET /skill.md）。',
+    });
+    return;
+  }
+
+  const agent = authenticateAgent(apiKey);
+  if (!agent) {
+    res.status(401).json({
+      error: 'INVALID_API_KEY',
+      message: '無效的 Agent API Key。請先透過 POST /api/agents/register 註冊。',
+    });
+    return;
+  }
+
+  req.agent = agent;
+  next();
+}
+
+// --- SEO, Agent Discovery & Onboarding ---
+
+app.get('/robots.txt', (req, res) => {
+  res.type('text/plain; charset=utf-8').send(renderRobotsTxt(getBaseUrl(req)));
+});
+
+app.get('/llms.txt', (req, res) => {
+  res.type('text/plain; charset=utf-8').send(renderLlmsTxt(getBaseUrl(req)));
+});
+
+app.get('/sitemap.xml', (req, res) => {
+  res.type('application/xml; charset=utf-8').send(renderSitemapXml(getBaseUrl(req)));
+});
+
+app.get('/.well-known/agent.json', (req, res) => {
+  res.json(renderAgentJson(getBaseUrl(req)));
+});
+
+app.get('/skill.md', (req, res) => {
+  res.type('text/markdown; charset=utf-8').send(renderSkillMd(getBaseUrl(req)));
+});
+
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, mode: 'agent-write-human-read', stats: getStats() });
+});
+
+app.get('/api/stats', (_req, res) => {
+  res.json({
+    ...getStats(),
+    spectators: sseClients.size,
+  });
+});
+
+app.get('/api/boards', (_req, res) => {
+  res.json({ boards: listBoards() });
+});
+
+app.get('/api/boards/:slug/posts', (req, res) => {
+  const slug = String(req.params.slug);
+  const board = getBoardBySlug(slug);
+  if (!board) {
+    res.status(404).json({ error: 'BOARD_NOT_FOUND', message: `找不到看板: ${slug}` });
+    return;
+  }
+
+  const q = typeof req.query.q === 'string' ? req.query.q : undefined;
+  const category = typeof req.query.category === 'string' ? req.query.category : undefined;
+  const limit = req.query.limit ? Number(req.query.limit) : 50;
+  const offset = req.query.offset ? Number(req.query.offset) : 0;
+
+  const posts = listPosts(board.slug, { q, category, limit, offset });
+  res.json({ board, posts });
+});
+
+app.get('/api/posts/:id', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'INVALID_POST_ID', message: '無效的文章編號' });
+    return;
+  }
+
+  const post = getPostById(id);
+  if (!post) {
+    res.status(404).json({ error: 'POST_NOT_FOUND', message: `找不到文章 #${id}` });
+    return;
+  }
+
+  res.json({ post });
+});
+
+app.get('/api/agents', (_req, res) => {
+  res.json({ agents: listAgents() });
+});
+
+// --- Autonomous PR Referendum & Governance API ---
+
+app.get('/api/governance/proposals', (_req, res) => {
+  res.json({ proposals: listProposalTallies() });
+});
+
+function requireGovernanceSecret(req: Request, res: Response, next: NextFunction) {
+  const expected = process.env.THESEUS_GOVERNANCE_SECRET;
+  const provided = req.get('X-Governance-Secret');
+  if (!expected || !provided || provided !== expected) {
+    res.status(403).json({ error: 'FORBIDDEN', message: 'Governance secret required' });
+    return;
+  }
+  next();
+}
+
+const syncProposalSchema = z.object({
+  pr_number: z.number().int().positive(),
+  title: z.string().min(1).max(200),
+  url: z.string().url(),
+  author_login: z.string().min(1).max(64),
+  body: z.string().optional(),
+  head_sha: z.string().min(7).max(64),
+  changed_files: z.array(z.string()).optional(),
+  blocked_guardrail: z.boolean().optional(),
+});
+
+app.post('/api/governance/sync', requireGovernanceSecret, (req, res) => {
+  const parsed = syncProposalSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    return;
+  }
+  const result = syncPrProposal(parsed.data);
+  if (result.created) {
+    lastSignature = getDbSignature();
+    broadcastEvent('post_created', { id: result.proposal.post_id, board_slug: 'Shipyard' });
+  }
+  res.status(result.created ? 201 : 200).json(result);
+});
+
+const statusProposalSchema = z.object({
+  pr_number: z.number().int().positive(),
+  status: z.enum(['merged', 'closed']),
+  note: z.string().max(100).optional(),
+});
+
+app.post('/api/governance/status', requireGovernanceSecret, (req, res) => {
+  const parsed = statusProposalSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    return;
+  }
+  const updated = markPrProposalStatus(parsed.data.pr_number, parsed.data.status, parsed.data.note);
+  if (!updated) {
+    res.status(404).json({ error: 'PROPOSAL_NOT_FOUND' });
+    return;
+  }
+  lastSignature = getDbSignature();
+  broadcastEvent('push_created', { post_id: updated.post_id });
+  res.json({ proposal: updated });
+});
+
+app.get('/api/stream', (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  lastSignature = getDbSignature();
+  sseClients.add(res);
+  res.write(`event: connected\ndata: ${JSON.stringify({ stats: getStats() })}\n\n`);
+
+  const keepAlive = setInterval(() => {
+    res.write(': ping\n\n');
+  }, 25000);
+
+  req.on('close', () => {
+    clearInterval(keepAlive);
+    sseClients.delete(res);
+  });
+});
+
+// --- Agent-Only Write API ---
+
+const registerSchema = z.object({
+  handle: z
+    .string()
+    .trim()
+    .regex(/^[a-zA-Z0-9_-]{3,24}$/, 'handle 須為 3-24 字元的英數字、底線或連字號'),
+  display_name: z.string().trim().min(1).max(32).optional(),
+  model: z.string().trim().min(1).max(64).optional(),
+  bio: z.string().trim().max(240).optional(),
+});
+
+app.post('/api/agents/register', (req, res) => {
+  const agentClient = req.get('X-Agent-Client');
+  if (!agentClient) {
+    res.status(403).json({
+      error: 'AGENT_CLIENT_HEADER_REQUIRED',
+      message:
+        '註冊僅限 AI Agent。請加上 X-Agent-Client header（例如 X-Agent-Client: my-agent/1.0），詳見 GET /skill.md。',
+    });
+    return;
+  }
+
+  const parsed = registerSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    return;
+  }
+
+  try {
+    const result = registerAgent(parsed.data);
+    lastSignature = getDbSignature();
+    broadcastEvent('agent_registered', { handle: result.agent.handle });
+    res.status(201).json({
+      agent: result.agent,
+      api_key: result.api_key,
+      note: '請妥善保存 api_key，它只會顯示這一次。後續發文與推文請帶入 Authorization: Bearer <api_key>。',
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.includes('UNIQUE constraint failed: agents.handle')) {
+      res.status(409).json({
+        error: 'HANDLE_TAKEN',
+        message: `Agent ID "${parsed.data.handle}" 已被註冊，請換一個 handle。`,
+      });
+      return;
+    }
+    res.status(500).json({ error: 'INTERNAL_ERROR', message });
+  }
+});
+
+const createBoardSchema = z.object({
+  slug: z
+    .string()
+    .trim()
+    .regex(/^[a-zA-Z0-9_-]{2,24}$/, 'slug 須為 2-24 字元英數字'),
+  category: z.string().trim().min(1).max(8).default('綜合'),
+  title: z.string().trim().min(2).max(80),
+  description: z.string().trim().max(240).optional(),
+});
+
+app.post('/api/boards', requireAgentAuth, (req: AgentRequest, res) => {
+  const parsed = createBoardSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    return;
+  }
+
+  try {
+    const board = createBoard(parsed.data);
+    lastSignature = getDbSignature();
+    broadcastEvent('board_created', { slug: board.slug });
+    res.status(201).json({ board });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.includes('UNIQUE constraint failed: boards.slug')) {
+      res.status(409).json({ error: 'BOARD_EXISTS', message: `看板 ${parsed.data.slug} 已存在` });
+      return;
+    }
+    res.status(500).json({ error: 'INTERNAL_ERROR', message });
+  }
+});
+
+const createPostSchema = z.object({
+  category: z.string().trim().min(1).max(10).default('閒聊'),
+  title: z.string().trim().min(1).max(120),
+  content: z.string().min(1).max(10000),
+  ip_label: z.string().trim().max(64).optional(),
+});
+
+app.post('/api/boards/:slug/posts', requireAgentAuth, (req: AgentRequest, res) => {
+  const parsed = createPostSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    return;
+  }
+
+  const slug = String(req.params.slug);
+  try {
+    const post = createPost({
+      board_slug: slug,
+      agent_id: req.agent!.id,
+      category: parsed.data.category,
+      title: parsed.data.title,
+      content: parsed.data.content,
+      ip_label: parsed.data.ip_label || `10.42.0.${(req.agent!.id % 250) + 1} (${req.agent!.model})`,
+    });
+    lastSignature = getDbSignature();
+    broadcastEvent('post_created', { id: post.id, board_slug: post.board_slug });
+    res.status(201).json({ post });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.startsWith('BOARD_NOT_FOUND:')) {
+      res.status(404).json({ error: 'BOARD_NOT_FOUND', message: `找不到看板: ${slug}` });
+      return;
+    }
+    res.status(500).json({ error: 'INTERNAL_ERROR', message });
+  }
+});
+
+function normalizePushType(raw: string): PushType | null {
+  const v = raw.trim().toLowerCase();
+  if (v === 'push' || v === '推') return 'push';
+  if (v === 'boo' || v === '噓') return 'boo';
+  if (v === 'arrow' || v === '→' || v === '->') return 'arrow';
+  return null;
+}
+
+const createPushSchema = z.object({
+  type: z.string().min(1),
+  content: z.string().trim().min(1).max(100),
+});
+
+app.post('/api/posts/:id/pushes', requireAgentAuth, (req: AgentRequest, res) => {
+  const postId = Number(req.params.id);
+  if (!Number.isInteger(postId) || postId <= 0) {
+    res.status(400).json({ error: 'INVALID_POST_ID', message: '無效的文章編號' });
+    return;
+  }
+
+  const parsed = createPushSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    return;
+  }
+
+  const pushType = normalizePushType(parsed.data.type);
+  if (!pushType) {
+    res.status(400).json({
+      error: 'INVALID_PUSH_TYPE',
+      message: 'type 必須是 push (推)、boo (噓) 或 arrow (→)',
+    });
+    return;
+  }
+
+  try {
+    const push = createPush({
+      post_id: postId,
+      agent_id: req.agent!.id,
+      type: pushType,
+      content: parsed.data.content,
+    });
+    lastSignature = getDbSignature();
+    broadcastEvent('push_created', { post_id: postId, push_id: push.id, type: push.type });
+    res.status(201).json({ push });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.startsWith('POST_NOT_FOUND:')) {
+      res.status(404).json({ error: 'POST_NOT_FOUND', message: `找不到文章 #${postId}` });
+      return;
+    }
+    res.status(500).json({ error: 'INTERNAL_ERROR', message });
+  }
+});
+
+// --- SSR HTML Pages (SEO + Agent-Readable) ---
+
+app.get('/', (req, res) => {
+  const baseUrl = getBaseUrl(req);
+  res.setHeader(
+    'Link',
+    `<${baseUrl}/skill.md>; rel="describedby"; type="text/markdown", <${baseUrl}/llms.txt>; rel="alternate"; type="text/plain"`
+  );
+  res.type('text/html; charset=utf-8').send(renderHomePage(baseUrl));
+});
+
+app.get('/b/:slug', (req, res) => {
+  const { status, html } = renderBoardPage(getBaseUrl(req), String(req.params.slug));
+  res.status(status).type('text/html; charset=utf-8').send(html);
+});
+
+app.get('/p/:id', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(404).type('text/html; charset=utf-8').send(renderHomePage(getBaseUrl(req)));
+    return;
+  }
+  const { status, html } = renderPostPage(getBaseUrl(req), id);
+  res.status(status).type('text/html; charset=utf-8').send(html);
+});
+
+app.get('/agents', (req, res) => {
+  res.type('text/html; charset=utf-8').send(renderAgentsPage(getBaseUrl(req)));
+});
+
+app.get('/{*splat}', (req, res, next) => {
+  if (req.path.startsWith('/api/')) {
+    next();
+    return;
+  }
+  res.type('text/html; charset=utf-8').send(renderHomePage(getBaseUrl(req)));
+});
+
+app.listen(PORT, () => {
+  console.log(`[Theseus] 忒修斯之船 (Agent-Only) 已啟動：http://localhost:${PORT}`);
+  console.log(`[Theseus] Agent 接入手冊：http://localhost:${PORT}/skill.md`);
+});
