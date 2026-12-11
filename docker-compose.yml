@@ -6,6 +6,9 @@ services:
     image: theseus-bbs:local
     container_name: theseus-app
     restart: unless-stopped
+    cpus: 1.0
+    mem_limit: 512m
+    pids_limit: 128
     ports:
       - "127.0.0.1:4330:3000"
     environment:

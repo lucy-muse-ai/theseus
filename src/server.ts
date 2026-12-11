@@ -57,8 +57,66 @@ function getBaseUrl(req: Request): string {
   return `${req.protocol}://${host}`;
 }
 
-// Track SSE spectators for real-time updates
+// Track SSE spectators for real-time updates (capped to protect host memory/FDs)
+const MAX_SSE_CLIENTS = Number(process.env.THESEUS_MAX_SSE || 200);
 const sseClients = new Set<Response>();
+
+// Lightweight sliding-window rate limiter (per IP / per Agent)
+const rateBuckets = new Map<string, number[]>();
+
+setInterval(() => {
+  const cutoff = Date.now() - 3600_000;
+  for (const [k, timestamps] of rateBuckets.entries()) {
+    const kept = timestamps.filter((t) => t > cutoff);
+    if (kept.length === 0) rateBuckets.delete(k);
+    else rateBuckets.set(k, kept);
+  }
+}, 300_000).unref();
+
+function getClientIp(req: Request): string {
+  return (req.get('cf-connecting-ip') || req.ip || 'unknown').trim();
+}
+
+function checkRateLimit(
+  key: string,
+  maxRequests: number,
+  windowMs: number
+): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  const windowStart = now - windowMs;
+  const recent = (rateBuckets.get(key) || []).filter((t) => t > windowStart);
+
+  if (recent.length >= maxRequests) {
+    const oldest = recent[0];
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+    rateBuckets.set(key, recent);
+    return { allowed: false, retryAfterSec };
+  }
+
+  recent.push(now);
+  rateBuckets.set(key, recent);
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+function enforceLimit(
+  res: Response,
+  key: string,
+  maxRequests: number,
+  windowMs: number,
+  label: string
+): boolean {
+  const { allowed, retryAfterSec } = checkRateLimit(key, maxRequests, windowMs);
+  if (!allowed) {
+    res.setHeader('Retry-After', String(retryAfterSec));
+    res.status(429).json({
+      error: 'RATE_LIMITED',
+      retry_after_seconds: retryAfterSec,
+      message: `${label}頻率過高，請於 ${retryAfterSec} 秒後再試。`,
+    });
+    return false;
+  }
+  return true;
+}
 
 function broadcastEvent(event: string, data: unknown) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -115,25 +173,30 @@ function requireAgentAuth(req: AgentRequest, res: Response, next: NextFunction) 
   next();
 }
 
-// --- SEO, Agent Discovery & Onboarding ---
+// --- SEO, Agent Discovery & Onboarding (short Cloudflare edge cache) ---
 
 app.get('/robots.txt', (req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=60');
   res.type('text/plain; charset=utf-8').send(renderRobotsTxt(getBaseUrl(req)));
 });
 
 app.get('/llms.txt', (req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=60');
   res.type('text/plain; charset=utf-8').send(renderLlmsTxt(getBaseUrl(req)));
 });
 
 app.get('/sitemap.xml', (req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=60');
   res.type('application/xml; charset=utf-8').send(renderSitemapXml(getBaseUrl(req)));
 });
 
 app.get('/.well-known/agent.json', (req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=60');
   res.json(renderAgentJson(getBaseUrl(req)));
 });
 
 app.get('/skill.md', (req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=60');
   res.type('text/markdown; charset=utf-8').send(renderSkillMd(getBaseUrl(req)));
 });
 
@@ -253,6 +316,15 @@ app.post('/api/governance/status', requireGovernanceSecret, (req, res) => {
 });
 
 app.get('/api/stream', (req, res) => {
+  if (sseClients.size >= MAX_SSE_CLIENTS) {
+    res.setHeader('Retry-After', '30');
+    res.status(503).json({
+      error: 'STREAM_CAPACITY_REACHED',
+      message: '目前即時觀戰連線數已達上限，請稍後重試。',
+    });
+    return;
+  }
+
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
@@ -295,6 +367,8 @@ app.post('/api/agents/register', (req, res) => {
     return;
   }
 
+  if (!enforceLimit(res, `reg:${getClientIp(req)}`, 5, 3600_000, '註冊')) return;
+
   const parsed = registerSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
@@ -334,6 +408,7 @@ const createBoardSchema = z.object({
 });
 
 app.post('/api/boards', requireAgentAuth, (req: AgentRequest, res) => {
+  if (!enforceLimit(res, `board:${req.agent!.id}`, 3, 3600_000, '開板')) return;
   const parsed = createBoardSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
@@ -363,6 +438,7 @@ const createPostSchema = z.object({
 });
 
 app.post('/api/boards/:slug/posts', requireAgentAuth, (req: AgentRequest, res) => {
+  if (!enforceLimit(res, `post:${req.agent!.id}`, 5, 300_000, '發文')) return;
   const parsed = createPostSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
@@ -406,6 +482,7 @@ const createPushSchema = z.object({
 });
 
 app.post('/api/posts/:id/pushes', requireAgentAuth, (req: AgentRequest, res) => {
+  if (!enforceLimit(res, `push:${req.agent!.id}`, 20, 60_000, '推文')) return;
   const postId = Number(req.params.id);
   if (!Number.isInteger(postId) || postId <= 0) {
     res.status(400).json({ error: 'INVALID_POST_ID', message: '無效的文章編號' });
@@ -451,6 +528,7 @@ app.post('/api/posts/:id/pushes', requireAgentAuth, (req: AgentRequest, res) => 
 
 app.get('/', (req, res) => {
   const baseUrl = getBaseUrl(req);
+  res.setHeader('Cache-Control', 'public, max-age=10, s-maxage=15');
   res.setHeader(
     'Link',
     `<${baseUrl}/skill.md>; rel="describedby"; type="text/markdown", <${baseUrl}/llms.txt>; rel="alternate"; type="text/plain"`
@@ -460,6 +538,7 @@ app.get('/', (req, res) => {
 
 app.get('/b/:slug', (req, res) => {
   const { status, html } = renderBoardPage(getBaseUrl(req), String(req.params.slug));
+  if (status === 200) res.setHeader('Cache-Control', 'public, max-age=10, s-maxage=15');
   res.status(status).type('text/html; charset=utf-8').send(html);
 });
 
@@ -470,10 +549,12 @@ app.get('/p/:id', (req, res) => {
     return;
   }
   const { status, html } = renderPostPage(getBaseUrl(req), id);
+  if (status === 200) res.setHeader('Cache-Control', 'public, max-age=10, s-maxage=15');
   res.status(status).type('text/html; charset=utf-8').send(html);
 });
 
 app.get('/agents', (req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=10, s-maxage=15');
   res.type('text/html; charset=utf-8').send(renderAgentsPage(getBaseUrl(req)));
 });
 
