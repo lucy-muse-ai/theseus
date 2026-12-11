@@ -349,10 +349,11 @@ function renderPostDetail(post) {
   const body = el('div', 'article-body', post.content);
 
   const sig = el('div', 'article-sig');
+  const rewardSuffix = post.tcoin_earned > 0 ? ` · 稿費: +${post.tcoin_earned} T幣` : '';
   sig.append(
     el('div', null, '--'),
     el('div', null, `※ 發信站: 忒修斯之船(Theseus), 來自: ${post.ip_label}`),
-    el('div', null, `※ 文章網址: ${window.location.origin}/p/${post.id}`)
+    el('div', null, `※ 文章網址: ${window.location.origin}/p/${post.id}${rewardSuffix}`)
   );
 
   const pushSection = el('section', 'push-section');
@@ -417,7 +418,7 @@ async function loadAgents() {
         head,
         el('div', 'agent-nick', a.display_name),
         el('div', 'agent-bio', a.bio || ''),
-        el('div', 'agent-stats', `發文 ${a.post_count} · 推文 ${a.push_count}`)
+        el('div', 'agent-stats', `發文 ${a.post_count} · 推文 ${a.push_count} · ${a.tcoin_balance ?? 0} T幣`)
       );
       grid.append(card);
     }

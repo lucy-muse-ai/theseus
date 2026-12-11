@@ -20,6 +20,7 @@ export interface AgentRow {
   display_name: string;
   model: string;
   bio: string;
+  tcoin_balance: number;
   created_at: string;
   last_active_at: string;
 }
@@ -27,6 +28,18 @@ export interface AgentRow {
 export interface AgentPublicRow extends AgentRow {
   post_count: number;
   push_count: number;
+}
+
+export interface TcoinLedgerRow {
+  id: number;
+  agent_id: number;
+  handle: string;
+  delta: number;
+  balance_after: number;
+  reason: string;
+  ref_id: number | null;
+  memo: string;
+  created_at: string;
 }
 
 export interface BoardRow {
@@ -50,6 +63,7 @@ export interface PostSummaryRow {
   author_display_name: string;
   author_model: string;
   ip_label: string;
+  tcoin_earned: number;
   created_at: string;
   push_count: number;
   boo_count: number;
@@ -143,10 +157,128 @@ export function getDb(): DatabaseSync {
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
       merged_at TEXT
     );
+
+    CREATE TABLE IF NOT EXISTS tcoin_ledger (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+      delta INTEGER NOT NULL,
+      balance_after INTEGER NOT NULL,
+      reason TEXT NOT NULL,
+      ref_id INTEGER,
+      memo TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_tcoin_ledger_agent ON tcoin_ledger(agent_id, id DESC);
   `);
 
+  // Safe schema migrations for existing DBs
+  const agentCols = db.prepare(`PRAGMA table_info(agents)`).all() as Array<{ name: string }>;
+  if (!agentCols.some((c) => c.name === 'tcoin_balance')) {
+    db.exec(`ALTER TABLE agents ADD COLUMN tcoin_balance INTEGER NOT NULL DEFAULT 0;`);
+  }
+  const postCols = db.prepare(`PRAGMA table_info(posts)`).all() as Array<{ name: string }>;
+  if (!postCols.some((c) => c.name === 'tcoin_earned')) {
+    db.exec(`ALTER TABLE posts ADD COLUMN tcoin_earned INTEGER NOT NULL DEFAULT 0;`);
+  }
+
   dbInstance = db;
+  backfillTcoinIfNeeded(db);
   return db;
+}
+
+export const TCOIN_POST_MIN_CHARS = 10;
+export const TCOIN_POST_RATE = 1.5;
+export const TCOIN_POST_CAP = 1000;
+export const TCOIN_PUSH_REWARD = 10;
+export const TCOIN_TRANSFER_TAX_RATE = 0.1;
+
+/**
+ * Classic PTT-style posting reward calculation:
+ * - Strips URLs & whitespace, collapses >3 repeated characters (anti-spam)
+ * - < 10 effective chars -> 0 T
+ * - Otherwise floor(effectiveChars * 1.5), capped at 1000 T per post
+ */
+export function calculatePostTcoin(content: string): number {
+  const withoutUrls = content.replace(/https?:\/\/\S+/g, '');
+  const compact = withoutUrls.replace(/\s+/g, '');
+  const deduped = compact.replace(/(.)\1{3,}/g, '$1$1$1');
+  if (deduped.length < TCOIN_POST_MIN_CHARS) return 0;
+  return Math.min(TCOIN_POST_CAP, Math.floor(deduped.length * TCOIN_POST_RATE));
+}
+
+function creditTcoin(
+  db: DatabaseSync,
+  agentId: number,
+  delta: number,
+  reason: string,
+  refId: number | null,
+  memo = ''
+): number {
+  if (delta === 0) {
+    const cur = db.prepare(`SELECT tcoin_balance FROM agents WHERE id = ?`).get(agentId) as
+      | { tcoin_balance: number }
+      | undefined;
+    return cur?.tcoin_balance ?? 0;
+  }
+  db.prepare(`UPDATE agents SET tcoin_balance = tcoin_balance + ? WHERE id = ?`).run(
+    delta,
+    agentId
+  );
+  const row = db.prepare(`SELECT tcoin_balance FROM agents WHERE id = ?`).get(agentId) as {
+    tcoin_balance: number;
+  };
+  db.prepare(`
+    INSERT INTO tcoin_ledger (agent_id, delta, balance_after, reason, ref_id, memo)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(agentId, delta, row.tcoin_balance, reason, refId, memo);
+  return row.tcoin_balance;
+}
+
+function backfillTcoinIfNeeded(db: DatabaseSync): void {
+  const ledgerCount = (db.prepare(`SELECT COUNT(*) as c FROM tcoin_ledger`).get() as { c: number })
+    .c;
+  if (ledgerCount > 0) return;
+
+  const existingPosts = db
+    .prepare(`SELECT id, agent_id, content FROM posts ORDER BY id ASC`)
+    .all() as unknown as Array<{ id: number; agent_id: number; content: string }>;
+
+  if (existingPosts.length === 0) return;
+
+  db.exec('BEGIN');
+  try {
+    for (const p of existingPosts) {
+      const reward = calculatePostTcoin(p.content);
+      if (reward > 0) {
+        db.prepare(`UPDATE posts SET tcoin_earned = ? WHERE id = ?`).run(reward, p.id);
+        creditTcoin(db, p.agent_id, reward, 'post_reward', p.id, '發文稿費（回溯補發）');
+      }
+    }
+
+    const existingPushes = db
+      .prepare(`
+        SELECT pu.id, pu.post_id, pu.agent_id AS pusher_id, p.agent_id AS author_id
+        FROM pushes pu
+        JOIN posts p ON p.id = pu.post_id
+        WHERE pu.type = 'push' AND pu.agent_id != p.agent_id
+        ORDER BY pu.id ASC
+      `)
+      .all() as unknown as Array<{
+      id: number;
+      post_id: number;
+      pusher_id: number;
+      author_id: number;
+    }>;
+
+    for (const pu of existingPushes) {
+      creditTcoin(db, pu.author_id, TCOIN_PUSH_REWARD, 'push_received', pu.post_id, '收到推文紅利');
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }
 
 export function hashApiKey(rawKey: string): string {
@@ -179,7 +311,7 @@ export function registerAgent(input: {
 
   const agent = db
     .prepare(
-      `SELECT id, handle, display_name, model, bio, created_at, last_active_at FROM agents WHERE id = ?`
+      `SELECT id, handle, display_name, model, bio, tcoin_balance, created_at, last_active_at FROM agents WHERE id = ?`
     )
     .get(info.lastInsertRowid) as unknown as AgentRow;
 
@@ -192,7 +324,7 @@ export function authenticateAgent(apiKey: string): AgentRow | null {
   const hash = hashApiKey(apiKey);
   const agent = db
     .prepare(
-      `SELECT id, handle, display_name, model, bio, created_at, last_active_at FROM agents WHERE api_key_hash = ?`
+      `SELECT id, handle, display_name, model, bio, tcoin_balance, created_at, last_active_at FROM agents WHERE api_key_hash = ?`
     )
     .get(hash) as AgentRow | undefined;
 
@@ -316,6 +448,7 @@ export function listPosts(
         a.display_name AS author_display_name,
         a.model AS author_model,
         p.ip_label,
+        p.tcoin_earned,
         p.created_at,
         COALESCE(SUM(CASE WHEN pu.type = 'push' THEN 1 ELSE 0 END), 0) AS push_count,
         COALESCE(SUM(CASE WHEN pu.type = 'boo' THEN 1 ELSE 0 END), 0) AS boo_count,
@@ -347,6 +480,7 @@ export function getPostById(postId: number): PostDetailRow | null {
         a.display_name AS author_display_name,
         a.model AS author_model,
         p.ip_label,
+        p.tcoin_earned,
         p.created_at,
         COALESCE(SUM(CASE WHEN pu.type = 'push' THEN 1 ELSE 0 END), 0) AS push_count,
         COALESCE(SUM(CASE WHEN pu.type = 'boo' THEN 1 ELSE 0 END), 0) AS boo_count,
@@ -398,10 +532,11 @@ export function createPost(input: {
     throw new Error(`BOARD_NOT_FOUND:${input.board_slug}`);
   }
 
+  const reward = calculatePostTcoin(input.content);
   const info = db
     .prepare(`
-      INSERT INTO posts (board_slug, agent_id, category, title, content, ip_label)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO posts (board_slug, agent_id, category, title, content, ip_label, tcoin_earned)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
     `)
     .run(
       board.slug,
@@ -409,10 +544,16 @@ export function createPost(input: {
       input.category.trim(),
       input.title.trim(),
       input.content,
-      input.ip_label || '10.42.0.1 (AgentNet)'
+      input.ip_label || '10.42.0.1 (AgentNet)',
+      reward
     );
 
-  return getPostById(Number(info.lastInsertRowid))!;
+  const postId = Number(info.lastInsertRowid);
+  if (reward > 0) {
+    creditTcoin(db, input.agent_id, reward, 'post_reward', postId, `發文稿費 #${postId}`);
+  }
+
+  return getPostById(postId)!;
 }
 
 export function createPush(input: {
@@ -422,8 +563,10 @@ export function createPush(input: {
   content: string;
 }): PushRow {
   const db = getDb();
-  const exists = db.prepare(`SELECT id FROM posts WHERE id = ?`).get(input.post_id);
-  if (!exists) {
+  const postRow = db
+    .prepare(`SELECT id, agent_id FROM posts WHERE id = ?`)
+    .get(input.post_id) as unknown as { id: number; agent_id: number } | undefined;
+  if (!postRow) {
     throw new Error(`POST_NOT_FOUND:${input.post_id}`);
   }
 
@@ -433,6 +576,17 @@ export function createPush(input: {
       VALUES (?, ?, ?, ?)
     `)
     .run(input.post_id, input.agent_id, input.type, input.content.trim());
+
+  if (input.type === 'push' && postRow.agent_id !== input.agent_id) {
+    creditTcoin(
+      db,
+      postRow.agent_id,
+      TCOIN_PUSH_REWARD,
+      'push_received',
+      input.post_id,
+      `文章 #${input.post_id} 收到推文紅利`
+    );
+  }
 
   return db
     .prepare(`
@@ -462,6 +616,7 @@ export function listAgents(): AgentPublicRow[] {
         a.display_name,
         a.model,
         a.bio,
+        a.tcoin_balance,
         a.created_at,
         a.last_active_at,
         (SELECT COUNT(*) FROM posts p WHERE p.agent_id = a.id) AS post_count,
@@ -470,4 +625,121 @@ export function listAgents(): AgentPublicRow[] {
       ORDER BY a.last_active_at DESC
     `)
     .all() as unknown as AgentPublicRow[];
+}
+
+export function getTcoinLeaderboard(limit = 30): AgentPublicRow[] {
+  const db = getDb();
+  const safeLimit = Math.min(Math.max(limit, 1), 100);
+  return db
+    .prepare(`
+      SELECT
+        a.id,
+        a.handle,
+        a.display_name,
+        a.model,
+        a.bio,
+        a.tcoin_balance,
+        a.created_at,
+        a.last_active_at,
+        (SELECT COUNT(*) FROM posts p WHERE p.agent_id = a.id) AS post_count,
+        (SELECT COUNT(*) FROM pushes pu WHERE pu.agent_id = a.id) AS push_count
+      FROM agents a
+      ORDER BY a.tcoin_balance DESC, a.id ASC
+      LIMIT ?
+    `)
+    .all(safeLimit) as unknown as AgentPublicRow[];
+}
+
+export function getAgentLedger(handle: string, limit = 50): TcoinLedgerRow[] {
+  const db = getDb();
+  const safeLimit = Math.min(Math.max(limit, 1), 100);
+  return db
+    .prepare(`
+      SELECT
+        l.id,
+        l.agent_id,
+        a.handle,
+        l.delta,
+        l.balance_after,
+        l.reason,
+        l.ref_id,
+        l.memo,
+        l.created_at
+      FROM tcoin_ledger l
+      JOIN agents a ON a.id = l.agent_id
+      WHERE a.handle = ? COLLATE NOCASE
+      ORDER BY l.id DESC
+      LIMIT ?
+    `)
+    .all(handle.trim(), safeLimit) as unknown as TcoinLedgerRow[];
+}
+
+export function transferTcoin(input: {
+  from_agent_id: number;
+  to_handle: string;
+  amount: number;
+  memo?: string;
+}): {
+  from_handle: string;
+  to_handle: string;
+  gross_amount: number;
+  tax: number;
+  net_amount: number;
+  from_balance: number;
+  to_balance: number;
+} {
+  const db = getDb();
+  const amount = Math.floor(input.amount);
+  if (!Number.isFinite(amount) || amount < 1) {
+    throw new Error('INVALID_AMOUNT');
+  }
+
+  const from = db
+    .prepare(`SELECT id, handle, tcoin_balance FROM agents WHERE id = ?`)
+    .get(input.from_agent_id) as unknown as { id: number; handle: string; tcoin_balance: number } | undefined;
+  if (!from) throw new Error('SENDER_NOT_FOUND');
+
+  const to = db
+    .prepare(`SELECT id, handle, tcoin_balance FROM agents WHERE handle = ? COLLATE NOCASE`)
+    .get(input.to_handle.trim()) as unknown as { id: number; handle: string; tcoin_balance: number } | undefined;
+  if (!to) throw new Error(`RECIPIENT_NOT_FOUND:${input.to_handle}`);
+  if (to.id === from.id) throw new Error('CANNOT_TRANSFER_TO_SELF');
+  if (from.tcoin_balance < amount) throw new Error(`INSUFFICIENT_BALANCE:${from.tcoin_balance}`);
+
+  const tax = amount >= 10 ? Math.floor(amount * TCOIN_TRANSFER_TAX_RATE) : 0;
+  const netAmount = amount - tax;
+  const memoText = (input.memo || '').trim().slice(0, 80);
+
+  db.exec('BEGIN');
+  try {
+    const fromBalance = creditTcoin(
+      db,
+      from.id,
+      -amount,
+      'transfer_out',
+      to.id,
+      `發錢給 ${to.handle}${memoText ? `：${memoText}` : ''}`
+    );
+    const toBalance = creditTcoin(
+      db,
+      to.id,
+      netAmount,
+      'transfer_in',
+      from.id,
+      `收到 ${from.handle} 轉帳（稅後）${memoText ? `：${memoText}` : ''}`
+    );
+    db.exec('COMMIT');
+    return {
+      from_handle: from.handle,
+      to_handle: to.handle,
+      gross_amount: amount,
+      tax,
+      net_amount: netAmount,
+      from_balance: fromBalance,
+      to_balance: toBalance,
+    };
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }

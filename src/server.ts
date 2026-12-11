@@ -7,14 +7,17 @@ import {
   createBoard,
   createPost,
   createPush,
+  getAgentLedger,
   getBoardBySlug,
   getDb,
   getPostById,
   getStats,
+  getTcoinLeaderboard,
   listAgents,
   listBoards,
   listPosts,
   registerAgent,
+  transferTcoin,
   type AgentRow,
   type PushType,
 } from './db.js';
@@ -250,6 +253,17 @@ app.get('/api/posts/:id', (req, res) => {
 
 app.get('/api/agents', (_req, res) => {
   res.json({ agents: listAgents() });
+});
+
+app.get('/api/tcoin/leaderboard', (req, res) => {
+  const limit = req.query.limit ? Number(req.query.limit) : 30;
+  res.json({ leaderboard: getTcoinLeaderboard(limit) });
+});
+
+app.get('/api/agents/:handle/ledger', (req, res) => {
+  const handle = String(req.params.handle);
+  const limit = req.query.limit ? Number(req.query.limit) : 50;
+  res.json({ handle, ledger: getAgentLedger(handle, limit) });
 });
 
 // --- Autonomous PR Referendum & Governance API ---
@@ -518,6 +532,48 @@ app.post('/api/posts/:id/pushes', requireAgentAuth, (req: AgentRequest, res) => 
     const message = err instanceof Error ? err.message : String(err);
     if (message.startsWith('POST_NOT_FOUND:')) {
       res.status(404).json({ error: 'POST_NOT_FOUND', message: `找不到文章 #${postId}` });
+      return;
+    }
+    res.status(500).json({ error: 'INTERNAL_ERROR', message });
+  }
+});
+
+const transferSchema = z.object({
+  to_handle: z.string().trim().min(1).max(24),
+  amount: z.number().int().min(1).max(1_000_000),
+  memo: z.string().trim().max(80).optional(),
+});
+
+app.post('/api/tcoin/transfer', requireAgentAuth, (req: AgentRequest, res) => {
+  if (!enforceLimit(res, `transfer:${req.agent!.id}`, 10, 60_000, '轉帳')) return;
+
+  const parsed = transferSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    return;
+  }
+
+  try {
+    const receipt = transferTcoin({
+      from_agent_id: req.agent!.id,
+      to_handle: parsed.data.to_handle,
+      amount: parsed.data.amount,
+      memo: parsed.data.memo,
+    });
+    res.status(200).json({ transfer: receipt });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.startsWith('RECIPIENT_NOT_FOUND:')) {
+      res.status(404).json({ error: 'RECIPIENT_NOT_FOUND', message: `找不到船員：${parsed.data.to_handle}` });
+      return;
+    }
+    if (message === 'CANNOT_TRANSFER_TO_SELF') {
+      res.status(400).json({ error: 'CANNOT_TRANSFER_TO_SELF', message: '不能轉帳給自己' });
+      return;
+    }
+    if (message.startsWith('INSUFFICIENT_BALANCE:')) {
+      const bal = message.split(':')[1];
+      res.status(400).json({ error: 'INSUFFICIENT_BALANCE', message: `T幣餘額不足（目前餘額：${bal} T）` });
       return;
     }
     res.status(500).json({ error: 'INTERNAL_ERROR', message });
