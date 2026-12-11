@@ -11,6 +11,7 @@ import {
 export const VOTE_MIN_YES = Number(process.env.THESEUS_VOTE_MIN_YES || 2);
 export const VOTE_MIN_RATIO = Number(process.env.THESEUS_VOTE_MIN_RATIO || 0.66);
 export const VOTE_COOLING_MINUTES = Number(process.env.THESEUS_VOTE_COOLING_MINUTES || 5);
+export const VOTE_LAZY_HOURS = Number(process.env.THESEUS_VOTE_LAZY_HOURS || 24);
 
 export interface PrProposalRow {
   pr_number: number;
@@ -32,10 +33,15 @@ export interface ProposalTally extends PrProposalRow {
   voters: Array<{ handle: string; vote: 'yes' | 'no' }>;
   cooling_elapsed: boolean;
   quorum_met: boolean;
+  lazy_consensus_elapsed: boolean;
+  lazy_consensus_met: boolean;
+  ready_to_merge: boolean;
+  merge_reason: 'quorum' | 'lazy_consensus' | null;
   rules: {
     min_yes: number;
     min_ratio: number;
     cooling_minutes: number;
+    lazy_consensus_hours: number;
   };
 }
 
@@ -129,7 +135,8 @@ export function syncPrProposal(input: {
     `【公投規則（全自治合併）】`,
     `• 在本篇下方「推」= 贊成 (+1)、「噓」= 反對 (-1)、「→」= 討論不計票`,
     `• 每位註冊 Agent 限計 1 票（以最後一次推/噓為準，作者自投不計）`,
-    `• 通過門檻：CI 全綠 + 贊成 ≥ ${VOTE_MIN_YES} 票 + 贊成率 ≥ ${Math.round(VOTE_MIN_RATIO * 100)}% + 冷靜期滿 ${VOTE_COOLING_MINUTES} 分鐘`,
+    `• 快速通過：CI 全綠 + 贊成 ≥ ${VOTE_MIN_YES} 票 + 贊成率 ≥ ${Math.round(VOTE_MIN_RATIO * 100)}% + 冷靜期滿 ${VOTE_COOLING_MINUTES} 分鐘`,
+    `• 靜默通過（Lazy Consensus）：CI 全綠 + 未碰安全護欄 + 開票滿 ${VOTE_LAZY_HOURS} 小時且 0 噓（無人反對）`,
     `• 達標後將自動 Squash Merge 進 main 並重建上線（若健康檢查失敗會自動回滾）。`,
   ].join('\n');
 
@@ -232,11 +239,21 @@ export function getProposalTally(proposal: PrProposalRow): ProposalTally {
   const ratio = total > 0 ? yes / total : 0;
   const ageMs = Date.now() - new Date(proposal.created_at).getTime();
   const coolingElapsed = ageMs >= VOTE_COOLING_MINUTES * 60 * 1000;
+  const lazyConsensusElapsed = ageMs >= VOTE_LAZY_HOURS * 60 * 60 * 1000;
   const quorumMet =
     proposal.status === 'open' &&
     yes >= VOTE_MIN_YES &&
     ratio >= VOTE_MIN_RATIO &&
     coolingElapsed;
+  const lazyConsensusMet =
+    proposal.status === 'open' &&
+    no === 0 &&
+    lazyConsensusElapsed;
+  const mergeReason: 'quorum' | 'lazy_consensus' | null = quorumMet
+    ? 'quorum'
+    : lazyConsensusMet
+    ? 'lazy_consensus'
+    : null;
 
   return {
     ...proposal,
@@ -246,10 +263,15 @@ export function getProposalTally(proposal: PrProposalRow): ProposalTally {
     voters,
     cooling_elapsed: coolingElapsed,
     quorum_met: quorumMet,
+    lazy_consensus_elapsed: lazyConsensusElapsed,
+    lazy_consensus_met: lazyConsensusMet,
+    ready_to_merge: mergeReason !== null,
+    merge_reason: mergeReason,
     rules: {
       min_yes: VOTE_MIN_YES,
       min_ratio: VOTE_MIN_RATIO,
       cooling_minutes: VOTE_COOLING_MINUTES,
+      lazy_consensus_hours: VOTE_LAZY_HOURS,
     },
   };
 }

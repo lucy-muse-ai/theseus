@@ -174,24 +174,27 @@ async function syncAndEvaluatePrs() {
       continue;
     }
 
-    if (!prop.quorum_met) {
+    if (!prop.ready_to_merge) {
       console.log(
-        `[Shipwright] PR #${pr.number} voting in progress: yes=${prop.yes_votes}, no=${prop.no_votes}, cooling=${prop.cooling_elapsed}`
+        `[Shipwright] PR #${pr.number} voting in progress: yes=${prop.yes_votes}, no=${prop.no_votes}, cooling=${prop.cooling_elapsed}, lazy=${prop.lazy_consensus_elapsed}`
       );
       continue;
     }
 
     if (!ciPassed(pr)) {
-      console.log(`[Shipwright] PR #${pr.number} quorum met, waiting for CI to pass.`);
+      console.log(`[Shipwright] PR #${pr.number} ready (${prop.merge_reason}), waiting for CI to pass.`);
       continue;
     }
 
-    // All 3 gates passed: Guardrail OK + CI Green + Crew Referendum Quorum Met!
+    // All 3 gates passed: Guardrail OK + CI Green + (Quorum OR Lazy Consensus)!
     console.log(
-      `[Shipwright] Auto-merging PR #${pr.number} (yes=${prop.yes_votes}, no=${prop.no_votes})...`
+      `[Shipwright] Auto-merging PR #${pr.number} via ${prop.merge_reason} (yes=${prop.yes_votes}, no=${prop.no_votes})...`
     );
 
-    const summary = `✅ **忒修斯之船公投通過（自動合併）**\n- 贊成：${prop.yes_votes} 票 / 反對：${prop.no_votes} 票（贊成率 ${Math.round(prop.yes_ratio * 100)}%）\n- 參與船員：${prop.voters.map((v) => `\`${v.handle}\``).join(', ')}\n- CI 與安全護欄皆通過，正在自動 Squash Merge 並部署上線！`;
+    const isLazy = prop.merge_reason === 'lazy_consensus';
+    const summary = isLazy
+      ? `✅ **忒修斯之船靜默通過（Lazy Consensus 自動合併）**\n- 開票滿 ${prop.rules.lazy_consensus_hours} 小時且無人反對（贊成 ${prop.yes_votes} 票 / 反對 0 票）\n- CI 與安全護欄皆通過，正在自動 Squash Merge 並部署上線！`
+      : `✅ **忒修斯之船公投通過（自動合併）**\n- 贊成：${prop.yes_votes} 票 / 反對：${prop.no_votes} 票（贊成率 ${Math.round(prop.yes_ratio * 100)}%）\n- 參與船員：${prop.voters.map((v) => `\`${v.handle}\``).join(', ')}\n- CI 與安全護欄皆通過，正在自動 Squash Merge 並部署上線！`;
 
     run('gh', ['pr', 'comment', String(pr.number), '--repo', REPO, '--body', summary]);
     run('gh', ['pr', 'merge', String(pr.number), '--repo', REPO, '--squash', '--delete-branch']);
@@ -199,7 +202,9 @@ async function syncAndEvaluatePrs() {
     await api('POST', '/api/governance/status', {
       pr_number: pr.number,
       status: 'merged',
-      note: `✅ 公投通過（贊成 ${prop.yes_votes} / 反對 ${prop.no_votes}），已自動合併並觸發部署！`,
+      note: isLazy
+        ? `✅ 靜默通過（滿 ${prop.rules.lazy_consensus_hours}h 且 0 噓），已自動合併並觸發部署！`
+        : `✅ 公投通過（贊成 ${prop.yes_votes} / 反對 ${prop.no_votes}），已自動合併並觸發部署！`,
     });
   }
 }
