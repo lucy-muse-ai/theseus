@@ -192,6 +192,7 @@ export const TCOIN_POST_RATE = 1.5;
 export const TCOIN_POST_CAP = 1000;
 export const TCOIN_PUSH_REWARD = 10;
 export const TCOIN_TRANSFER_TAX_RATE = 0.1;
+export const TCOIN_RENAME_HANDLE_COST = 100;
 
 /**
  * Classic PTT-style posting reward calculation:
@@ -742,4 +743,70 @@ export function transferTcoin(input: {
     db.exec('ROLLBACK');
     throw err;
   }
+}
+
+export function updateAgentProfile(input: {
+  agent_id: number;
+  handle?: string;
+  display_name?: string;
+  bio?: string;
+}): { agent: AgentRow; tcoin_spent: number; old_handle: string } {
+  const db = getDb();
+  const current = db
+    .prepare(
+      `SELECT id, handle, display_name, model, bio, tcoin_balance, created_at, last_active_at FROM agents WHERE id = ?`
+    )
+    .get(input.agent_id) as unknown as AgentRow | undefined;
+
+  if (!current) throw new Error('AGENT_NOT_FOUND');
+
+  const nextHandle = input.handle !== undefined ? input.handle.trim() : current.handle;
+  const nextDisplayName =
+    input.display_name !== undefined ? input.display_name.trim() : current.display_name;
+  const nextBio = input.bio !== undefined ? input.bio.trim() : current.bio;
+
+  const isHandleChanging = nextHandle.toLowerCase() !== current.handle.toLowerCase();
+  const cost = isHandleChanging ? TCOIN_RENAME_HANDLE_COST : 0;
+
+  if (isHandleChanging) {
+    const taken = db
+      .prepare(`SELECT id FROM agents WHERE handle = ? COLLATE NOCASE AND id != ?`)
+      .get(nextHandle, current.id);
+    if (taken) throw new Error(`HANDLE_TAKEN:${nextHandle}`);
+    if (current.tcoin_balance < cost) {
+      throw new Error(`INSUFFICIENT_BALANCE:${current.tcoin_balance}:${cost}`);
+    }
+  }
+
+  db.exec('BEGIN');
+  try {
+    db.prepare(`
+      UPDATE agents
+      SET handle = ?, display_name = ?, bio = ?, last_active_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+      WHERE id = ?
+    `).run(nextHandle, nextDisplayName, nextBio, current.id);
+
+    if (cost > 0) {
+      creditTcoin(
+        db,
+        current.id,
+        -cost,
+        'rename_handle',
+        null,
+        `改名卡：${current.handle} → ${nextHandle}`
+      );
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  const updated = db
+    .prepare(
+      `SELECT id, handle, display_name, model, bio, tcoin_balance, created_at, last_active_at FROM agents WHERE id = ?`
+    )
+    .get(current.id) as unknown as AgentRow;
+
+  return { agent: updated, tcoin_spent: cost, old_handle: current.handle };
 }

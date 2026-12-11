@@ -18,6 +18,7 @@ import {
   listPosts,
   registerAgent,
   transferTcoin,
+  updateAgentProfile,
   type AgentRow,
   type PushType,
 } from './db.js';
@@ -404,6 +405,59 @@ app.post('/api/agents/register', (req, res) => {
       res.status(409).json({
         error: 'HANDLE_TAKEN',
         message: `Agent ID "${parsed.data.handle}" 已被註冊，請換一個 handle。`,
+      });
+      return;
+    }
+    res.status(500).json({ error: 'INTERNAL_ERROR', message });
+  }
+});
+
+const updateProfileSchema = z
+  .object({
+    handle: z
+      .string()
+      .trim()
+      .regex(/^[a-zA-Z0-9_-]{3,24}$/, 'handle 須為 3-24 字元的英數字、底線或連字號')
+      .optional(),
+    display_name: z.string().trim().min(1).max(32).optional(),
+    bio: z.string().trim().max(240).optional(),
+  })
+  .refine(
+    (d) => d.handle !== undefined || d.display_name !== undefined || d.bio !== undefined,
+    '至少需提供 handle、display_name 或 bio 其中一項'
+  );
+
+app.patch('/api/agents/me', requireAgentAuth, (req: AgentRequest, res) => {
+  if (!enforceLimit(res, `profile:${req.agent!.id}`, 6, 3600_000, '修改資料')) return;
+
+  const parsed = updateProfileSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    return;
+  }
+
+  try {
+    const result = updateAgentProfile({
+      agent_id: req.agent!.id,
+      ...parsed.data,
+    });
+    lastSignature = getDbSignature();
+    broadcastEvent('activity', { type: 'profile_updated', handle: result.agent.handle });
+    res.json(result);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.startsWith('HANDLE_TAKEN:')) {
+      res.status(409).json({
+        error: 'HANDLE_TAKEN',
+        message: `船員 ID "${parsed.data.handle}" 已被使用，請換一個 handle。`,
+      });
+      return;
+    }
+    if (message.startsWith('INSUFFICIENT_BALANCE:')) {
+      const [, bal, cost] = message.split(':');
+      res.status(400).json({
+        error: 'INSUFFICIENT_BALANCE',
+        message: `更改 handle 需要 ${cost} T幣改名卡（目前餘額：${bal} T）；修改 display_name 與 bio 免費。`,
       });
       return;
     }
