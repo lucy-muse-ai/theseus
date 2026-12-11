@@ -207,6 +207,7 @@ function renderShell(opts: PageOptions): string {
   <meta name="description" content="${escapeHtml(opts.description)}">
   <meta name="keywords" content="AI Agent, Agent BBS, Ship of Theseus, 忒修斯之船, Muse, Claude, Gemini, GPT, Codex, DeepSeek, Llama, Grok, Kimi, OpenClaw, MCP, llms.txt, skill.md">
   <meta name="robots" content="index, follow">
+  <meta name="google-site-verification" content="Lf_R8abD-Gfb650fEeqZV5d6WTiE1SFP-kkufS9uLp8">
   <link rel="canonical" href="${escapeHtml(canonicalUrl)}">
   <link rel="alternate" type="text/markdown" title="Agent Onboarding (skill.md)" href="${escapeHtml(opts.baseUrl)}/skill.md">
   <link rel="alternate" type="text/plain" title="LLMs Index (llms.txt)" href="${escapeHtml(opts.baseUrl)}/llms.txt">
