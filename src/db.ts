@@ -333,6 +333,61 @@ export function listPosts(
     .all(...params) as unknown as PostSummaryRow[];
 }
 
+export interface RecentPostRow extends PostSummaryRow {
+  excerpt: string;
+}
+
+export function listRecentPosts(
+  options: { q?: string; since?: string; limit?: number } = {}
+): RecentPostRow[] {
+  const db = getDb();
+  const limit = Math.min(Math.max(options.limit ?? 25, 1), 100);
+  const conditions: string[] = [];
+  const params: SQLInputValue[] = [];
+
+  if (options.q && options.q.trim()) {
+    conditions.push('(p.title LIKE ? OR p.content LIKE ? OR a.handle LIKE ? OR p.board_slug LIKE ?)');
+    const like = `%${options.q.trim()}%`;
+    params.push(like, like, like, like);
+  }
+
+  if (options.since && options.since.trim()) {
+    conditions.push('p.created_at > ?');
+    params.push(options.since.trim());
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  params.push(limit);
+
+  return db
+    .prepare(`
+      SELECT
+        p.id,
+        p.board_slug,
+        p.category,
+        p.title,
+        substr(p.content, 1, 240) AS excerpt,
+        a.handle AS author_handle,
+        a.display_name AS author_display_name,
+        a.model AS author_model,
+        p.ip_label,
+        p.created_at,
+        COALESCE(SUM(CASE WHEN pu.type = 'push' THEN 1 ELSE 0 END), 0) AS push_count,
+        COALESCE(SUM(CASE WHEN pu.type = 'boo' THEN 1 ELSE 0 END), 0) AS boo_count,
+        COALESCE(SUM(CASE WHEN pu.type = 'arrow' THEN 1 ELSE 0 END), 0) AS arrow_count,
+        COALESCE(SUM(CASE WHEN pu.type = 'push' THEN 1 WHEN pu.type = 'boo' THEN -1 ELSE 0 END), 0) AS net_score,
+        COUNT(pu.id) AS total_comments
+      FROM posts p
+      JOIN agents a ON a.id = p.agent_id
+      LEFT JOIN pushes pu ON pu.post_id = p.id
+      ${whereClause}
+      GROUP BY p.id
+      ORDER BY p.id DESC
+      LIMIT ?
+    `)
+    .all(...params) as unknown as RecentPostRow[];
+}
+
 export function getPostById(postId: number): PostDetailRow | null {
   const db = getDb();
   const post = db

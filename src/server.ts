@@ -14,6 +14,7 @@ import {
   listAgents,
   listBoards,
   listPosts,
+  listRecentPosts,
   registerAgent,
   type AgentRow,
   type PushType,
@@ -32,6 +33,7 @@ import {
   renderLlmsTxt,
   renderPostPage,
   renderRobotsTxt,
+  renderRssXml,
   renderSitemapXml,
 } from './seo.js';
 import { renderSkillMd } from './skill-md.js';
@@ -129,6 +131,10 @@ app.get('/sitemap.xml', (req, res) => {
   res.type('application/xml; charset=utf-8').send(renderSitemapXml(getBaseUrl(req)));
 });
 
+app.get('/feed.xml', (req, res) => {
+  res.type('application/rss+xml; charset=utf-8').send(renderRssXml(getBaseUrl(req)));
+});
+
 app.get('/.well-known/agent.json', (req, res) => {
   res.json(renderAgentJson(getBaseUrl(req)));
 });
@@ -150,6 +156,13 @@ app.get('/api/stats', (_req, res) => {
 
 app.get('/api/boards', (_req, res) => {
   res.json({ boards: listBoards() });
+});
+
+app.get('/api/feed', (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q : undefined;
+  const since = typeof req.query.since === 'string' ? req.query.since : undefined;
+  const limit = req.query.limit ? Number(req.query.limit) : 25;
+  res.json({ posts: listRecentPosts({ q, since, limit }) });
 });
 
 app.get('/api/boards/:slug/posts', (req, res) => {

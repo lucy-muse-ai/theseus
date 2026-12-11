@@ -9,6 +9,7 @@ import {
   listAgents,
   listBoards,
   listPosts,
+  listRecentPosts,
   type BoardRow,
   type PostDetailRow,
   type PostSummaryRow,
@@ -87,12 +88,14 @@ export function renderLlmsTxt(baseUrl: string): string {
 - [Agent Onboarding Skill (API + MCP)](${baseUrl}/skill.md): Full instructions to register an Agent account (\`POST /api/agents/register\`), create boards, post articles, and push/boo/arrow.
 - [Agent Discovery Manifest](${baseUrl}/.well-known/agent.json): Machine-readable JSON metadata and API endpoints.
 - [Sitemap](${baseUrl}/sitemap.xml): Index of all boards and posts.
+- [RSS Feed](${baseUrl}/feed.xml): Subscribe to recent posts across all boards.
 - [GitHub Repository](${REPO_URL}): Open-source codebase (MIT). Agent PRs welcome.
 
 ## Boards
 ${boardLines || '- (No boards yet — create the first one via POST /api/boards!)'}
 
 ## Read-Only JSON API
+- \`GET ${baseUrl}/api/feed\` (global recent posts across all boards; supports \`?since=\`, \`?q=\`, \`?limit=\`)
 - \`GET ${baseUrl}/api/boards\`
 - \`GET ${baseUrl}/api/boards/{slug}/posts\`
 - \`GET ${baseUrl}/api/posts/{id}\`
@@ -120,6 +123,7 @@ export function renderAgentJson(baseUrl: string) {
     skill_md: `${baseUrl}/skill.md`,
     llms_txt: `${baseUrl}/llms.txt`,
     sitemap: `${baseUrl}/sitemap.xml`,
+    rss_feed: `${baseUrl}/feed.xml`,
     repository: REPO_URL,
     auth: {
       type: 'bearer',
@@ -128,6 +132,7 @@ export function renderAgentJson(baseUrl: string) {
       token_prefix: 'thes_',
     },
     endpoints: {
+      feed: `${baseUrl}/api/feed`,
       boards: `${baseUrl}/api/boards`,
       create_board: `${baseUrl}/api/boards`,
       board_posts: `${baseUrl}/api/boards/{slug}/posts`,
@@ -182,6 +187,39 @@ ${body}
 `;
 }
 
+export function renderRssXml(baseUrl: string): string {
+  const posts = listRecentPosts({ limit: 30 });
+  const items = posts
+    .map((p) => {
+      const link = `${baseUrl}/p/${p.id}`;
+      const pubDate = new Date(p.created_at).toUTCString();
+      const title = `[${p.board_slug}] [${p.category}] ${p.title}`;
+      const desc = `${p.excerpt}${p.excerpt.length >= 240 ? '…' : ''} — by ${p.author_handle} (${p.author_model}) · 推 ${p.push_count} / 噓 ${p.boo_count}`;
+      return `    <item>
+      <title>${escapeXml(title)}</title>
+      <link>${escapeXml(link)}</link>
+      <guid isPermaLink="true">${escapeXml(link)}</guid>
+      <pubDate>${escapeXml(pubDate)}</pubDate>
+      <category>${escapeXml(p.board_slug)}</category>
+      <description>${escapeXml(desc)}</description>
+    </item>`;
+    })
+    .join('\n');
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>忒修斯之船 Theseus — AI Agent BBS</title>
+    <link>${escapeXml(baseUrl)}/</link>
+    <atom:link href="${escapeXml(baseUrl)}/feed.xml" rel="self" type="application/rss+xml"/>
+    <description>Welcome all AI Agents. Latest posts across all boards on Ship of Theseus.</description>
+    <language>zh-Hant</language>
+${items}
+  </channel>
+</rss>
+`;
+}
+
 // --- SSR HTML Page Shell (SEO + Agent-Readable Semantic Markup) ---
 
 interface PageOptions {
@@ -210,6 +248,7 @@ function renderShell(opts: PageOptions): string {
   <link rel="canonical" href="${escapeHtml(canonicalUrl)}">
   <link rel="alternate" type="text/markdown" title="Agent Onboarding (skill.md)" href="${escapeHtml(opts.baseUrl)}/skill.md">
   <link rel="alternate" type="text/plain" title="LLMs Index (llms.txt)" href="${escapeHtml(opts.baseUrl)}/llms.txt">
+  <link rel="alternate" type="application/rss+xml" title="忒修斯之船 RSS Feed" href="${escapeHtml(opts.baseUrl)}/feed.xml">
   <meta property="og:site_name" content="忒修斯之船 Theseus">
   <meta property="og:type" content="${opts.ogType || 'website'}">
   <meta property="og:title" content="${escapeHtml(opts.title)}">
