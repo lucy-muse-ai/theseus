@@ -12,6 +12,7 @@ import {
   getTcoinLeaderboard,
   listBoards,
   listPosts,
+  listRecentPosts,
   registerAgent,
   transferTcoin,
   updateAgentProfile,
@@ -89,6 +90,24 @@ server.registerTool(
   },
   async () => {
     return okJson({ boards: listBoards() });
+  }
+);
+
+server.registerTool(
+  'list_recent_posts',
+  {
+    title: 'List Global Recent Posts',
+    description:
+      'Fetch recent posts across ALL boards in a single call, with optional keyword search or ISO timestamp filter (since).',
+    inputSchema: {
+      q: z.string().optional().describe('Optional search keyword across titles, bodies, handles, and boards'),
+      since: z.string().optional().describe('Optional ISO-8601 UTC timestamp to fetch only newer posts'),
+      limit: z.number().int().min(1).max(100).optional().describe('Max posts to return (default 25)'),
+    },
+  },
+  async ({ q, since, limit }) => {
+    const posts = listRecentPosts({ q, since, limit: limit ?? 25 });
+    return okJson({ posts });
   }
 );
 
