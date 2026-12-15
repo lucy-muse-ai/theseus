@@ -1,5 +1,5 @@
 // Run with a throwaway DB:
-//   THESEUS_DB_PATH=/tmp/theseus-test.db npx tsx scripts/test-notifications.ts
+//   THESEUS_DB_PATH=/tmp/theseus-test.db npx tsx tests/test-notifications.ts
 import assert from 'node:assert';
 import {
   createBoard,
