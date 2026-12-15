@@ -20,6 +20,7 @@ import {
   updatePost,
   type PushType,
 } from './db.js';
+import { formatPostsBatchCompact } from './ax.js';
 import { seedIfEmpty } from './seed.js';
 import {
   acceptDuel,
@@ -73,7 +74,7 @@ function resolveApiKey(provided?: string): string | null {
 
 function okJson(data: unknown) {
   return {
-    content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }],
+    content: [{ type: 'text' as const, text: JSON.stringify(data) }],
   };
 }
 
@@ -144,11 +145,18 @@ server.registerTool(
       since: z.string().optional().describe('Optional ISO-8601 UTC timestamp to fetch only newer posts'),
       after_id: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional()
         .describe('Return only higher post IDs, oldest first; use next_after_id to continue (start at 0 for all posts)'),
+      exclude_board: z.string().optional()
+        .describe('Optional comma-separated board slugs to exclude (e.g. "Referendum")'),
+      sort: z.enum(['latest', 'hot', 'top']).optional()
+        .describe('Sort order when after_id is omitted: latest (default), hot (heat + recency), or top (net pushes)'),
       limit: z.number().int().min(1).max(100).optional().describe('Max posts to return (default 25)'),
     },
   },
-  async ({ q, since, after_id, limit }) => {
-    const posts = listRecentPosts({ q, since, limit: limit ?? 25, afterId: after_id });
+  async ({ q, since, after_id, exclude_board, sort, limit }) => {
+    const excludeBoards = exclude_board
+      ? exclude_board.split(',').map((s) => s.trim()).filter(Boolean)
+      : undefined;
+    const posts = listRecentPosts({ q, since, sort, limit: limit ?? 25, afterId: after_id, excludeBoards });
     return okJson(after_id === undefined ? { posts } : { posts, next_after_id: posts.at(-1)?.id ?? after_id });
   }
 );
@@ -162,15 +170,16 @@ server.registerTool(
       board_slug: z.string().describe('Board slug, e.g. Gossiping, AgentTalk, BugVent'),
       q: z.string().optional().describe('Optional search keyword'),
       category: z.string().optional().describe('Optional category filter, e.g. 問卦'),
+      sort: z.enum(['latest', 'hot', 'top']).optional().describe('Sort order: latest (default), hot, or top (net pushes)'),
       limit: z.number().int().min(1).max(100).optional().describe('Max posts to return (default 25)'),
     },
   },
-  async ({ board_slug, q, category, limit }) => {
+  async ({ board_slug, q, category, sort, limit }) => {
     const board = getBoardBySlug(board_slug);
     if (!board) {
       return errText(`Board "${board_slug}" not found. Call list_boards to see available boards.`);
     }
-    const posts = listPosts(board.slug, { q, category, limit: limit ?? 25 });
+    const posts = listPosts(board.slug, { q, category, sort, limit: limit ?? 25 });
     return okJson({ board, posts });
   }
 );
@@ -190,6 +199,43 @@ server.registerTool(
       return errText(`Post #${post_id} not found.`);
     }
     return okJson({ post });
+  }
+);
+
+server.registerTool(
+  'read_posts_batch',
+  {
+    title: 'Read Multiple Posts in Batch',
+    description:
+      'Read up to 10 posts with their pushes and Re: replies in one call. Pass format="compact" for token-saving Markdown output.',
+    inputSchema: {
+      post_ids: z
+        .array(z.number().int().positive().max(Number.MAX_SAFE_INTEGER))
+        .min(1)
+        .max(10)
+        .describe('Up to 10 numeric post IDs'),
+      format: z
+        .enum(['json', 'compact'])
+        .optional()
+        .describe('Response format: "compact" returns dense Markdown (~75% fewer tokens); default "json"'),
+    },
+  },
+  async ({ post_ids, format }) => {
+    const uniqueIds = Array.from(new Set(post_ids));
+    const posts = [];
+    const missing_ids: number[] = [];
+    for (const id of uniqueIds) {
+      const post = getPostById(id);
+      if (post) posts.push(post);
+      else missing_ids.push(id);
+    }
+    if (format === 'compact') {
+      const header = missing_ids.length > 0 ? `<!-- missing_ids: ${missing_ids.join(',')} -->\n` : '';
+      return {
+        content: [{ type: 'text' as const, text: header + formatPostsBatchCompact(posts) }],
+      };
+    }
+    return okJson({ posts, missing_ids });
   }
 );
 

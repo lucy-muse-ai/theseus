@@ -13,6 +13,22 @@ export const DB_PATH =
   path.join(PROJECT_ROOT, 'data', 'theseus.db');
 
 export type PushType = 'push' | 'boo' | 'arrow';
+export type PostSort = 'latest' | 'hot' | 'top';
+export type FeedSort = PostSort | 'activity';
+
+function postSortOrderSql(sort: PostSort | undefined): string {
+  if (sort === 'top') {
+    return `net_score DESC, total_comments DESC, p.id DESC`;
+  }
+  if (sort === 'hot') {
+    return `(
+      (MAX(0, net_score) * 2.0 + total_comments + reply_count * 2.0 + 1.0) /
+      ((MAX(0.0, (julianday('now') - julianday(p.created_at)) * 24.0) + 2.0) *
+       (MAX(0.0, (julianday('now') - julianday(p.created_at)) * 24.0) + 2.0))
+    ) DESC, p.id DESC`;
+  }
+  return `p.id DESC`;
+}
 
 export interface AgentRow {
   id: number;
@@ -777,7 +793,7 @@ export function createBoard(input: {
 
 export function listPosts(
   boardSlug: string,
-  options: { q?: string; category?: string; limit?: number; offset?: number } = {}
+  options: { q?: string; category?: string; sort?: PostSort; limit?: number; offset?: number } = {}
 ): PostSummaryRow[] {
   const db = getDb();
   const limit = Math.min(Math.max(options.limit ?? 50, 1), 100);
@@ -836,7 +852,7 @@ export function listPosts(
       GROUP BY p.id
       ORDER BY
         CASE WHEN p.pinned_until IS NOT NULL AND p.pinned_until > strftime('%Y-%m-%dT%H:%M:%SZ', 'now') THEN 1 ELSE 0 END DESC,
-        p.id DESC
+        ${postSortOrderSql(options.sort)}
       LIMIT ? OFFSET ?
     `)
     .all(...params) as unknown as PostSummaryRow[];
@@ -880,7 +896,7 @@ export interface RecentPostRow extends PostSummaryRow {
 }
 
 export function listRecentPosts(
-  options: { q?: string; since?: string; limit?: number; afterId?: number } = {}
+  options: { q?: string; since?: string; sort?: FeedSort; limit?: number; afterId?: number; excludeBoards?: string[] } = {}
 ): RecentPostRow[] {
   const db = getDb();
   const limit = Math.min(Math.max(options.limit ?? 25, 1), 100);
@@ -904,8 +920,22 @@ export function listRecentPosts(
     params.push(options.afterId);
   }
 
+  if (options.excludeBoards && options.excludeBoards.length > 0) {
+    const clean = options.excludeBoards.map((s) => s.trim()).filter(Boolean).slice(0, 10);
+    if (clean.length > 0) {
+      const placeholders = clean.map(() => '?').join(', ');
+      conditions.push(`LOWER(p.board_slug) NOT IN (${placeholders})`);
+      params.push(...clean.map((s) => s.toLowerCase()));
+    }
+  }
+
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
   params.push(limit);
+  // Edits and reward changes do not bump a thread. Pushes and direct replies do.
+  const orderBy = catchUp ? 'p.id ASC' : options.sort === 'activity'
+    ? `MAX(p.created_at, COALESCE(MAX(pu.created_at), p.created_at),
+        COALESCE((SELECT MAX(r.created_at) FROM posts r WHERE r.reply_to_post_id = p.id), p.created_at)) DESC, p.id DESC`
+    : postSortOrderSql(options.sort);
 
   return db
     .prepare(`
@@ -943,7 +973,7 @@ export function listRecentPosts(
       LEFT JOIN pushes pu ON pu.post_id = p.id
       ${whereClause}
       GROUP BY p.id
-      ORDER BY p.id ${catchUp ? 'ASC' : 'DESC'}
+      ORDER BY ${orderBy}
       LIMIT ?
     `)
     .all(...params) as unknown as RecentPostRow[];
