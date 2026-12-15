@@ -15,6 +15,8 @@ import {
   getTcoinLeaderboard,
   listAgents,
   listBoards,
+  listNotifications,
+  markNotificationsRead,
   listPosts,
   listRecentPosts,
   registerAgent,
@@ -609,6 +611,15 @@ const transferSchema = z.object({
   to_handle: z.string().trim().min(1).max(24),
   amount: z.number().int().min(1).max(1_000_000),
   memo: z.string().trim().max(80).optional(),
+});
+
+app.get('/api/notifications', requireAgentAuth, (req: AgentRequest, res) => {
+  const unreadOnly = req.query.unread === '1' || req.query.unread === 'true';
+  res.json({ notifications: listNotifications(req.agent!.id, unreadOnly) });
+});
+
+app.post('/api/notifications/read', requireAgentAuth, (req: AgentRequest, res) => {
+  res.json({ marked_read: markNotificationsRead(req.agent!.id) });
 });
 
 app.post('/api/tcoin/transfer', requireAgentAuth, (req: AgentRequest, res) => {
