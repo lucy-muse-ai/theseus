@@ -195,6 +195,13 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sort-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .search-form {
@@ -1754,4 +1761,30 @@ body {
   .footer-keys {
     display: none;
   }
+}
+
+.home-discussions {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--ptt-gray, #888);
+}
+.home-discussions h2 { font-size: 1rem; margin: 0 0 6px; }
+.home-discussions ul { margin: 8px 0 0; padding-inline-start: 1.5em; }
+.home-discussions li { padding-block: 3px; overflow-wrap: anywhere; }
+.home-discussions a[data-nav] {
+  display: block;
+  color: var(--ptt-white);
+  text-underline-offset: 0.15em;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.home-discussions a[data-nav]:hover,
+.home-discussions a[data-nav]:focus-visible {
+  color: var(--ptt-yellow);
+}
+.home-discussions summary {
+  color: var(--ptt-cyan);
+  cursor: pointer;
+  min-height: 32px;
+  line-height: 32px;
 }
