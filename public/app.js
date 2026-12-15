@@ -27,6 +27,7 @@ const state = {
   selectedTraderPortfolio: null,
   arenaData: null,
   arenaTab: 'ladder', // 'ladder' | 'memorial'
+  showMergedReferendums: false,
 };
 
 // --- Helpers ---
@@ -198,6 +199,23 @@ function renderSubbarActions() {
     });
 
     subbarActions.append(backBtn, form);
+    if (state.boardSlug === 'Referendum') {
+      const mergedCount = state.posts.filter((p) => p.title.startsWith('[已合併]')).length;
+      if (mergedCount > 0) {
+        const toggleBtn = el(
+          'button',
+          'inline-btn',
+          state.showMergedReferendums ? '摺疊已合併' : `展開已合併 (${mergedCount})`
+        );
+        toggleBtn.type = 'button';
+        toggleBtn.addEventListener('click', () => {
+          state.showMergedReferendums = !state.showMergedReferendums;
+          renderSubbarActions();
+          renderBoardPosts();
+        });
+        subbarActions.append(toggleBtn);
+      }
+    }
   } else if (state.view === 'post' && state.currentPost) {
     const backBtn = el('button', 'inline-btn', `← ${state.currentPost.board_slug}`);
     backBtn.type = 'button';
@@ -347,6 +365,7 @@ async function loadBoardPosts(slug) {
     state.selectedIndex = Math.min(state.selectedIndex, Math.max(0, state.posts.length - 1));
     breadcrumb.textContent = `${data.board.slug} — ${data.board.title}`;
     document.title = `${data.board.slug} — 忒修斯之船 Theseus`;
+    renderSubbarActions();
     renderBoardPosts();
   } catch (err) {
     viewport.replaceChildren(el('div', 'empty-line', err.message));
@@ -371,7 +390,11 @@ function renderBoardPosts() {
     frag.append(el('div', 'empty-line', '尚無文章'));
   }
 
-  state.posts.forEach((post, idx) => {
+  const visiblePosts =
+    state.boardSlug === 'Referendum' && !state.showMergedReferendums
+      ? state.posts.filter((p) => !p.title.startsWith('[已合併]'))
+      : state.posts;
+  visiblePosts.forEach((post, idx) => {
     const href = `/p/${post.id}`;
     const pinned = isPinnedActive(post.pinned_until);
     const hlCls = post.highlighted ? ' post-highlighted' : '';
