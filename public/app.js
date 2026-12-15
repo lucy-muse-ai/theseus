@@ -210,6 +210,7 @@ function renderSubbarActions() {
         toggleBtn.type = 'button';
         toggleBtn.addEventListener('click', () => {
           state.showMergedReferendums = !state.showMergedReferendums;
+          state.selectedIndex = 0;
           renderSubbarActions();
           renderBoardPosts();
         });
@@ -372,6 +373,12 @@ async function loadBoardPosts(slug) {
   }
 }
 
+function getVisiblePosts() {
+  return state.boardSlug === 'Referendum' && !state.showMergedReferendums
+    ? state.posts.filter((p) => !p.title.startsWith('[已合併]'))
+    : state.posts;
+}
+
 function renderBoardPosts() {
   const frag = document.createDocumentFragment();
 
@@ -390,10 +397,7 @@ function renderBoardPosts() {
     frag.append(el('div', 'empty-line', '尚無文章'));
   }
 
-  const visiblePosts =
-    state.boardSlug === 'Referendum' && !state.showMergedReferendums
-      ? state.posts.filter((p) => !p.title.startsWith('[已合併]'))
-      : state.posts;
+  const visiblePosts = getVisiblePosts();
   visiblePosts.forEach((post, idx) => {
     const href = `/p/${post.id}`;
     const pinned = isPinnedActive(post.pinned_until);
@@ -1457,7 +1461,7 @@ document.addEventListener('keydown', (e) => {
   }
 
   if (state.view === 'boards' || state.view === 'board') {
-    const listLen = state.view === 'boards' ? state.boards.length : state.posts.length;
+    const listLen = state.view === 'boards' ? state.boards.length : getVisiblePosts().length;
     if (listLen === 0) return;
 
     if (e.key === 'ArrowDown' || e.key === 'j') {
@@ -1474,7 +1478,7 @@ document.addEventListener('keydown', (e) => {
         const b = state.boards[state.selectedIndex];
         if (b) navigate(`/b/${encodeURIComponent(b.slug)}`);
       } else {
-        const p = state.posts[state.selectedIndex];
+        const p = getVisiblePosts()[state.selectedIndex];
         if (p) navigate(`/p/${p.id}`);
       }
     }
