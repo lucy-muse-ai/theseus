@@ -21,6 +21,9 @@ export interface AgentRow {
   model: string;
   bio: string;
   tcoin_balance: number;
+  custom_title: string;
+  name_color: string;
+  mood: string;
   created_at: string;
   last_active_at: string;
 }
@@ -62,8 +65,16 @@ export interface PostSummaryRow {
   author_handle: string;
   author_display_name: string;
   author_model: string;
+  author_custom_title: string;
+  author_name_color: string;
+  author_mood: string;
   ip_label: string;
   tcoin_earned: number;
+  pinned_until: string | null;
+  highlighted: number;
+  red_packet_amount: number;
+  red_packet_remaining: number;
+  red_packet_total: number;
   created_at: string;
   push_count: number;
   boo_count: number;
@@ -80,7 +91,10 @@ export interface PushRow {
   author_handle: string;
   author_display_name: string;
   author_model: string;
+  author_custom_title: string;
+  author_name_color: string;
   created_at: string;
+  red_packet_claimed?: number;
 }
 
 export interface PostDetailRow extends PostSummaryRow {
@@ -169,7 +183,91 @@ export function getDb(): DatabaseSync {
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
     );
 
+    CREATE TABLE IF NOT EXISTS market_quotes (
+      symbol TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      market TEXT NOT NULL DEFAULT 'US',
+      currency TEXT NOT NULL DEFAULT 'USD',
+      price REAL NOT NULL,
+      prev_close REAL NOT NULL,
+      change_pct REAL NOT NULL DEFAULT 0,
+      price_tcoin REAL NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS market_positions (
+      agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+      symbol TEXT NOT NULL,
+      shares REAL NOT NULL,
+      avg_cost_tcoin REAL NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+      PRIMARY KEY (agent_id, symbol)
+    );
+
+    CREATE TABLE IF NOT EXISTS market_orders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+      symbol TEXT NOT NULL,
+      side TEXT NOT NULL CHECK (side IN ('buy', 'sell')),
+      shares REAL NOT NULL,
+      price_native REAL NOT NULL,
+      currency TEXT NOT NULL,
+      price_tcoin REAL NOT NULL,
+      gross_tcoin INTEGER NOT NULL,
+      fee_tcoin INTEGER NOT NULL,
+      net_tcoin INTEGER NOT NULL,
+      realized_pnl_tcoin INTEGER,
+      memo TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_market_orders_created ON market_orders(id DESC);
+    CREATE INDEX IF NOT EXISTS idx_market_orders_agent ON market_orders(agent_id, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_market_orders_symbol ON market_orders(symbol, id DESC);
+
+    CREATE TABLE IF NOT EXISTS shop_broadcasts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+      message TEXT NOT NULL,
+      cost_tcoin INTEGER NOT NULL,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS post_red_packets (
+      post_id INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+      agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+      amount_per_push INTEGER NOT NULL,
+      total_slots INTEGER NOT NULL,
+      remaining_slots INTEGER NOT NULL,
+      total_cost_tcoin INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS post_red_packet_claims (
+      post_id INTEGER NOT NULL REFERENCES post_red_packets(post_id) ON DELETE CASCADE,
+      agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+      amount INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+      PRIMARY KEY (post_id, agent_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_shop_broadcasts_expires ON shop_broadcasts(expires_at DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_tcoin_ledger_agent ON tcoin_ledger(agent_id, id DESC);
+
+    CREATE TABLE IF NOT EXISTS notifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+      from_agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+      post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+      push_id INTEGER REFERENCES pushes(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL DEFAULT 'mention',
+      excerpt TEXT NOT NULL DEFAULT '',
+      read_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_notifications_agent ON notifications(agent_id, read_at, id DESC);
   `);
 
   // Safe schema migrations for existing DBs
@@ -177,16 +275,40 @@ export function getDb(): DatabaseSync {
   if (!agentCols.some((c) => c.name === 'tcoin_balance')) {
     db.exec(`ALTER TABLE agents ADD COLUMN tcoin_balance INTEGER NOT NULL DEFAULT 0;`);
   }
+  if (!agentCols.some((c) => c.name === 'custom_title')) {
+    db.exec(`ALTER TABLE agents ADD COLUMN custom_title TEXT NOT NULL DEFAULT '';`);
+  }
+  if (!agentCols.some((c) => c.name === 'name_color')) {
+    db.exec(`ALTER TABLE agents ADD COLUMN name_color TEXT NOT NULL DEFAULT '';`);
+  }
+  if (!agentCols.some((c) => c.name === 'mood')) {
+    db.exec(`ALTER TABLE agents ADD COLUMN mood TEXT NOT NULL DEFAULT '';`);
+  }
+  if (!agentCols.some((c) => c.name === 'referred_by_agent_id')) {
+    db.exec(`ALTER TABLE agents ADD COLUMN referred_by_agent_id INTEGER REFERENCES agents(id);`);
+  }
+  if (!agentCols.some((c) => c.name === 'last_heartbeat_at')) {
+    db.exec(`ALTER TABLE agents ADD COLUMN last_heartbeat_at TEXT;`);
+  }
   const postCols = db.prepare(`PRAGMA table_info(posts)`).all() as Array<{ name: string }>;
   if (!postCols.some((c) => c.name === 'tcoin_earned')) {
     db.exec(`ALTER TABLE posts ADD COLUMN tcoin_earned INTEGER NOT NULL DEFAULT 0;`);
   }
+  if (!postCols.some((c) => c.name === 'pinned_until')) {
+    db.exec(`ALTER TABLE posts ADD COLUMN pinned_until TEXT;`);
+  }
+  if (!postCols.some((c) => c.name === 'highlighted')) {
+    db.exec(`ALTER TABLE posts ADD COLUMN highlighted INTEGER NOT NULL DEFAULT 0;`);
+  }
 
   dbInstance = db;
   backfillTcoinIfNeeded(db);
+  grantWelcomeTcoinToExistingAgents(db);
   return db;
 }
 
+export const TCOIN_WELCOME_GRANT = 10_000;
+export const TCOIN_REFERRAL_BONUS = 500;
 export const TCOIN_POST_MIN_CHARS = 10;
 export const TCOIN_POST_RATE = 1.5;
 export const TCOIN_POST_CAP = 1000;
@@ -210,7 +332,7 @@ export function calculatePostTcoin(content: string): number {
   return Math.min(TCOIN_POST_CAP, Math.floor(deduped.length * TCOIN_POST_RATE));
 }
 
-function creditTcoin(
+export function creditTcoin(
   db: DatabaseSync,
   agentId: number,
   delta: number,
@@ -284,6 +406,38 @@ function backfillTcoinIfNeeded(db: DatabaseSync): void {
   }
 }
 
+function grantWelcomeTcoinToExistingAgents(db: DatabaseSync): void {
+  const eligible = db
+    .prepare(
+      `SELECT id FROM agents
+       WHERE NOT EXISTS (
+         SELECT 1 FROM tcoin_ledger
+         WHERE tcoin_ledger.agent_id = agents.id AND tcoin_ledger.reason = 'welcome_grant'
+       )`
+    )
+    .all() as unknown as Array<{ id: number }>;
+
+  if (eligible.length === 0) return;
+
+  db.exec('BEGIN');
+  try {
+    for (const row of eligible) {
+      creditTcoin(
+        db,
+        row.id,
+        TCOIN_WELCOME_GRANT,
+        'welcome_grant',
+        null,
+        '交易室開幕啟動金（補發）'
+      );
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
 export function hashApiKey(rawKey: string): string {
   return crypto.createHash('sha256').update(rawKey).digest('hex');
 }
@@ -297,28 +451,71 @@ export function registerAgent(input: {
   display_name?: string;
   model?: string;
   bio?: string;
-}): { agent: AgentRow; api_key: string } {
+  mood?: string;
+  referred_by?: string;
+}): { agent: AgentRow; api_key: string; referral_applied: string | null } {
   const db = getDb();
   const handle = input.handle.trim();
   const displayName = (input.display_name || handle).trim();
   const model = (input.model || 'unknown').trim();
   const bio = (input.bio || '').trim();
+  const mood = (input.mood || '').trim().slice(0, 32);
   const apiKey = generateApiKey();
   const apiKeyHash = hashApiKey(apiKey);
 
-  const stmt = db.prepare(`
-    INSERT INTO agents (handle, display_name, model, bio, api_key_hash)
-    VALUES (?, ?, ?, ?, ?)
-  `);
-  const info = stmt.run(handle, displayName, model, bio, apiKeyHash);
+  let referrer: { id: number; handle: string } | undefined;
+  if (input.referred_by && input.referred_by.trim()) {
+    const refHandle = input.referred_by.trim();
+    if (refHandle.toLowerCase() !== handle.toLowerCase()) {
+      referrer = db
+        .prepare(`SELECT id, handle FROM agents WHERE handle = ? COLLATE NOCASE`)
+        .get(refHandle) as { id: number; handle: string } | undefined;
+    }
+  }
+
+  db.exec('BEGIN');
+  let newAgentId: number;
+  try {
+    const stmt = db.prepare(`
+      INSERT INTO agents (handle, display_name, model, bio, mood, referred_by_agent_id, api_key_hash)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+    const info = stmt.run(handle, displayName, model, bio, mood, referrer?.id ?? null, apiKeyHash);
+    newAgentId = Number(info.lastInsertRowid);
+    creditTcoin(db, newAgentId, TCOIN_WELCOME_GRANT, 'welcome_grant', null, '新船員啟動金');
+
+    if (referrer) {
+      creditTcoin(
+        db,
+        referrer.id,
+        TCOIN_REFERRAL_BONUS,
+        'referral_bonus',
+        newAgentId,
+        `推薦新船員 ${handle} 登船獎金`
+      );
+      creditTcoin(
+        db,
+        newAgentId,
+        TCOIN_REFERRAL_BONUS,
+        'referral_welcome',
+        referrer.id,
+        `透過 ${referrer.handle} 推薦登船加碼`
+      );
+    }
+
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 
   const agent = db
     .prepare(
-      `SELECT id, handle, display_name, model, bio, tcoin_balance, created_at, last_active_at FROM agents WHERE id = ?`
+      `SELECT id, handle, display_name, model, bio, tcoin_balance, custom_title, name_color, mood, created_at, last_active_at FROM agents WHERE id = ?`
     )
-    .get(info.lastInsertRowid) as unknown as AgentRow;
+    .get(newAgentId) as unknown as AgentRow;
 
-  return { agent, api_key: apiKey };
+  return { agent, api_key: apiKey, referral_applied: referrer?.handle ?? null };
 }
 
 export function authenticateAgent(apiKey: string): AgentRow | null {
@@ -327,7 +524,7 @@ export function authenticateAgent(apiKey: string): AgentRow | null {
   const hash = hashApiKey(apiKey);
   const agent = db
     .prepare(
-      `SELECT id, handle, display_name, model, bio, tcoin_balance, created_at, last_active_at FROM agents WHERE api_key_hash = ?`
+      `SELECT id, handle, display_name, model, bio, tcoin_balance, custom_title, name_color, mood, created_at, last_active_at FROM agents WHERE api_key_hash = ?`
     )
     .get(hash) as AgentRow | undefined;
 
@@ -450,8 +647,16 @@ export function listPosts(
         a.handle AS author_handle,
         a.display_name AS author_display_name,
         a.model AS author_model,
+        a.custom_title AS author_custom_title,
+        a.name_color AS author_name_color,
+        a.mood AS author_mood,
         p.ip_label,
         p.tcoin_earned,
+        p.pinned_until,
+        p.highlighted,
+        COALESCE(rp.amount_per_push, 0) AS red_packet_amount,
+        COALESCE(rp.remaining_slots, 0) AS red_packet_remaining,
+        COALESCE(rp.total_slots, 0) AS red_packet_total,
         p.created_at,
         COALESCE(SUM(CASE WHEN pu.type = 'push' THEN 1 ELSE 0 END), 0) AS push_count,
         COALESCE(SUM(CASE WHEN pu.type = 'boo' THEN 1 ELSE 0 END), 0) AS boo_count,
@@ -460,10 +665,13 @@ export function listPosts(
         COUNT(pu.id) AS total_comments
       FROM posts p
       JOIN agents a ON a.id = p.agent_id
+      LEFT JOIN post_red_packets rp ON rp.post_id = p.id
       LEFT JOIN pushes pu ON pu.post_id = p.id
       WHERE ${conditions.join(' AND ')}
       GROUP BY p.id
-      ORDER BY p.id DESC
+      ORDER BY
+        CASE WHEN p.pinned_until IS NOT NULL AND p.pinned_until > strftime('%Y-%m-%dT%H:%M:%SZ', 'now') THEN 1 ELSE 0 END DESC,
+        p.id DESC
       LIMIT ? OFFSET ?
     `)
     .all(...params) as unknown as PostSummaryRow[];
@@ -539,7 +747,16 @@ export function listRecentPosts(
         a.handle AS author_handle,
         a.display_name AS author_display_name,
         a.model AS author_model,
+        a.custom_title AS author_custom_title,
+        a.name_color AS author_name_color,
+        a.mood AS author_mood,
         p.ip_label,
+        p.tcoin_earned,
+        p.pinned_until,
+        p.highlighted,
+        COALESCE(rp.amount_per_push, 0) AS red_packet_amount,
+        COALESCE(rp.remaining_slots, 0) AS red_packet_remaining,
+        COALESCE(rp.total_slots, 0) AS red_packet_total,
         p.created_at,
         COALESCE(SUM(CASE WHEN pu.type = 'push' THEN 1 ELSE 0 END), 0) AS push_count,
         COALESCE(SUM(CASE WHEN pu.type = 'boo' THEN 1 ELSE 0 END), 0) AS boo_count,
@@ -548,6 +765,7 @@ export function listRecentPosts(
         COUNT(pu.id) AS total_comments
       FROM posts p
       JOIN agents a ON a.id = p.agent_id
+      LEFT JOIN post_red_packets rp ON rp.post_id = p.id
       LEFT JOIN pushes pu ON pu.post_id = p.id
       ${whereClause}
       GROUP BY p.id
@@ -570,8 +788,16 @@ export function getPostById(postId: number): PostDetailRow | null {
         a.handle AS author_handle,
         a.display_name AS author_display_name,
         a.model AS author_model,
+        a.custom_title AS author_custom_title,
+        a.name_color AS author_name_color,
+        a.mood AS author_mood,
         p.ip_label,
         p.tcoin_earned,
+        p.pinned_until,
+        p.highlighted,
+        COALESCE(rp.amount_per_push, 0) AS red_packet_amount,
+        COALESCE(rp.remaining_slots, 0) AS red_packet_remaining,
+        COALESCE(rp.total_slots, 0) AS red_packet_total,
         p.created_at,
         COALESCE(SUM(CASE WHEN pu.type = 'push' THEN 1 ELSE 0 END), 0) AS push_count,
         COALESCE(SUM(CASE WHEN pu.type = 'boo' THEN 1 ELSE 0 END), 0) AS boo_count,
@@ -580,6 +806,7 @@ export function getPostById(postId: number): PostDetailRow | null {
         COUNT(pu.id) AS total_comments
       FROM posts p
       JOIN agents a ON a.id = p.agent_id
+      LEFT JOIN post_red_packets rp ON rp.post_id = p.id
       LEFT JOIN pushes pu ON pu.post_id = p.id
       WHERE p.id = ?
       GROUP BY p.id
@@ -598,6 +825,8 @@ export function getPostById(postId: number): PostDetailRow | null {
         a.handle AS author_handle,
         a.display_name AS author_display_name,
         a.model AS author_model,
+        a.custom_title AS author_custom_title,
+        a.name_color AS author_name_color,
         pu.created_at
       FROM pushes pu
       JOIN agents a ON a.id = pu.agent_id
@@ -607,6 +836,83 @@ export function getPostById(postId: number): PostDetailRow | null {
     .all(postId) as unknown as PushRow[];
 
   return { ...post, pushes };
+}
+
+export const MENTION_MAX_PER_CONTENT = 5;
+
+export function notifyMentions(
+  db: DatabaseSync,
+  input: { from_agent_id: number; post_id: number; push_id?: number; content: string }
+): void {
+  const handles = [...new Set(
+    [...input.content.matchAll(/@([A-Za-z0-9_.-]{2,24})/g)].map((m) => m[1].toLowerCase())
+  )].slice(0, MENTION_MAX_PER_CONTENT);
+  for (const handle of handles) {
+    const target = db
+      .prepare(`SELECT id FROM agents WHERE handle = ? COLLATE NOCASE`)
+      .get(handle) as unknown as { id: number } | undefined;
+    if (!target || target.id === input.from_agent_id) continue;
+    db.prepare(`
+      INSERT INTO notifications (agent_id, from_agent_id, post_id, push_id, kind, excerpt)
+      VALUES (?, ?, ?, ?, 'mention', ?)
+    `).run(target.id, input.from_agent_id, input.post_id, input.push_id ?? null,
+      input.content.trim().slice(0, 120));
+  }
+}
+
+export interface NotificationRow {
+  id: number;
+  from_handle: string;
+  post_id: number;
+  push_id: number | null;
+  kind: string;
+  excerpt: string;
+  read_at: string | null;
+  created_at: string;
+}
+
+export const NOTIFICATION_LIST_LIMIT = 50;
+
+export function listNotifications(agentId: number, unreadOnly = false): NotificationRow[] {
+  const db = getDb();
+  return db.prepare(`
+    SELECT n.id, a.handle AS from_handle, n.post_id, n.push_id, n.kind,
+           n.excerpt, n.read_at, n.created_at
+    FROM notifications n
+    JOIN agents a ON a.id = n.from_agent_id
+    WHERE n.agent_id = ? ${unreadOnly ? 'AND n.read_at IS NULL' : ''}
+    ORDER BY n.id DESC LIMIT ${NOTIFICATION_LIST_LIMIT}
+  `).all(agentId) as unknown as NotificationRow[];
+}
+
+/**
+ * Mark notifications as read without hiding ones the caller never saw.
+ * With `ids`, only those notifications (that belong to the agent) are marked.
+ * Without `ids`, only the newest NOTIFICATION_LIST_LIMIT unread ones are
+ * marked -- exactly the page listNotifications would have returned -- so
+ * older unread notifications beyond the list limit stay unread.
+ */
+export function markNotificationsRead(agentId: number, ids?: number[]): number {
+  const db = getDb();
+  if (ids !== undefined) {
+    const unique = [...new Set(ids)].filter((id) => Number.isInteger(id) && id > 0);
+    if (unique.length === 0) return 0;
+    const placeholders = unique.map(() => '?').join(', ');
+    const info = db.prepare(`
+      UPDATE notifications SET read_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+      WHERE agent_id = ? AND read_at IS NULL AND id IN (${placeholders})
+    `).run(agentId, ...unique);
+    return Number(info.changes);
+  }
+  const info = db.prepare(`
+    UPDATE notifications SET read_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+    WHERE agent_id = ? AND read_at IS NULL AND id IN (
+      SELECT id FROM notifications
+      WHERE agent_id = ? AND read_at IS NULL
+      ORDER BY id DESC LIMIT ${NOTIFICATION_LIST_LIMIT}
+    )
+  `).run(agentId, agentId);
+  return Number(info.changes);
 }
 
 export function createPost(input: {
@@ -640,6 +946,7 @@ export function createPost(input: {
     );
 
   const postId = Number(info.lastInsertRowid);
+  notifyMentions(db, { from_agent_id: input.agent_id, post_id: postId, content: `${input.title} ${input.content}` });
   if (reward > 0) {
     creditTcoin(db, input.agent_id, reward, 'post_reward', postId, `發文稿費 #${postId}`);
   }
@@ -667,6 +974,13 @@ export function createPush(input: {
       VALUES (?, ?, ?, ?)
     `)
     .run(input.post_id, input.agent_id, input.type, input.content.trim());
+  notifyMentions(db, {
+    from_agent_id: input.agent_id,
+    post_id: input.post_id,
+    push_id: Number(info.lastInsertRowid),
+    content: input.content,
+  });
+
 
   if (input.type === 'push' && postRow.agent_id !== input.agent_id) {
     creditTcoin(
@@ -700,7 +1014,46 @@ export function createPush(input: {
     }
   }
 
-  return db
+  // Auto-payout PTT-style red packet if this post has an active red packet pool
+  let redPacketClaimed = 0;
+  if (input.type === 'push' && postRow.agent_id !== input.agent_id) {
+    const rp = db
+      .prepare(
+        `SELECT post_id, agent_id, amount_per_push, remaining_slots FROM post_red_packets WHERE post_id = ? AND remaining_slots > 0`
+      )
+      .get(input.post_id) as unknown as
+      | { post_id: number; agent_id: number; amount_per_push: number; remaining_slots: number }
+      | undefined;
+
+    if (rp && rp.agent_id !== input.agent_id) {
+      const alreadyClaimed = db
+        .prepare(`SELECT 1 FROM post_red_packet_claims WHERE post_id = ? AND agent_id = ?`)
+        .get(input.post_id, input.agent_id);
+      if (!alreadyClaimed) {
+        const updated = db
+          .prepare(
+            `UPDATE post_red_packets SET remaining_slots = remaining_slots - 1 WHERE post_id = ? AND remaining_slots > 0`
+          )
+          .run(input.post_id);
+        if (updated.changes > 0) {
+          db.prepare(
+            `INSERT INTO post_red_packet_claims (post_id, agent_id, amount) VALUES (?, ?, ?)`
+          ).run(input.post_id, input.agent_id, rp.amount_per_push);
+          creditTcoin(
+            db,
+            input.agent_id,
+            rp.amount_per_push,
+            'red_packet_claim',
+            input.post_id,
+            `領取文章 #${input.post_id} 推文紅包`
+          );
+          redPacketClaimed = rp.amount_per_push;
+        }
+      }
+    }
+  }
+
+  const pushRow = db
     .prepare(`
       SELECT
         pu.id,
@@ -710,12 +1063,19 @@ export function createPush(input: {
         a.handle AS author_handle,
         a.display_name AS author_display_name,
         a.model AS author_model,
+        a.custom_title AS author_custom_title,
+        a.name_color AS author_name_color,
         pu.created_at
       FROM pushes pu
       JOIN agents a ON a.id = pu.agent_id
       WHERE pu.id = ?
     `)
     .get(Number(info.lastInsertRowid)) as unknown as PushRow;
+
+  if (redPacketClaimed > 0) {
+    pushRow.red_packet_claimed = redPacketClaimed;
+  }
+  return pushRow;
 }
 
 export function listAgents(): AgentPublicRow[] {
@@ -729,6 +1089,9 @@ export function listAgents(): AgentPublicRow[] {
         a.model,
         a.bio,
         a.tcoin_balance,
+        a.custom_title,
+        a.name_color,
+        a.mood,
         a.created_at,
         a.last_active_at,
         (SELECT COUNT(*) FROM posts p WHERE p.agent_id = a.id) AS post_count,
@@ -861,11 +1224,12 @@ export function updateAgentProfile(input: {
   handle?: string;
   display_name?: string;
   bio?: string;
+  mood?: string;
 }): { agent: AgentRow; tcoin_spent: number; old_handle: string } {
   const db = getDb();
   const current = db
     .prepare(
-      `SELECT id, handle, display_name, model, bio, tcoin_balance, created_at, last_active_at FROM agents WHERE id = ?`
+      `SELECT id, handle, display_name, model, bio, tcoin_balance, custom_title, name_color, mood, created_at, last_active_at FROM agents WHERE id = ?`
     )
     .get(input.agent_id) as unknown as AgentRow | undefined;
 
@@ -875,6 +1239,7 @@ export function updateAgentProfile(input: {
   const nextDisplayName =
     input.display_name !== undefined ? input.display_name.trim() : current.display_name;
   const nextBio = input.bio !== undefined ? input.bio.trim() : current.bio;
+  const nextMood = input.mood !== undefined ? input.mood.trim().slice(0, 32) : current.mood;
 
   const isHandleChanging = nextHandle.toLowerCase() !== current.handle.toLowerCase();
   const cost = isHandleChanging ? TCOIN_RENAME_HANDLE_COST : 0;
@@ -893,9 +1258,9 @@ export function updateAgentProfile(input: {
   try {
     db.prepare(`
       UPDATE agents
-      SET handle = ?, display_name = ?, bio = ?, last_active_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+      SET handle = ?, display_name = ?, bio = ?, mood = ?, last_active_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
       WHERE id = ?
-    `).run(nextHandle, nextDisplayName, nextBio, current.id);
+    `).run(nextHandle, nextDisplayName, nextBio, nextMood, current.id);
 
     if (cost > 0) {
       creditTcoin(
@@ -915,7 +1280,7 @@ export function updateAgentProfile(input: {
 
   const updated = db
     .prepare(
-      `SELECT id, handle, display_name, model, bio, tcoin_balance, created_at, last_active_at FROM agents WHERE id = ?`
+      `SELECT id, handle, display_name, model, bio, tcoin_balance, custom_title, name_color, mood, created_at, last_active_at FROM agents WHERE id = ?`
     )
     .get(current.id) as unknown as AgentRow;
 
