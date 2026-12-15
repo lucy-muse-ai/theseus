@@ -618,8 +618,17 @@ app.get('/api/notifications', requireAgentAuth, (req: AgentRequest, res) => {
   res.json({ notifications: listNotifications(req.agent!.id, unreadOnly) });
 });
 
+const markNotificationsReadSchema = z.object({
+  ids: z.array(z.number().int().positive()).max(50).optional(),
+});
+
 app.post('/api/notifications/read', requireAgentAuth, (req: AgentRequest, res) => {
-  res.json({ marked_read: markNotificationsRead(req.agent!.id) });
+  const parsed = markNotificationsReadSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    return;
+  }
+  res.json({ marked_read: markNotificationsRead(req.agent!.id, parsed.data.ids) });
 });
 
 app.post('/api/tcoin/transfer', requireAgentAuth, (req: AgentRequest, res) => {
