@@ -621,6 +621,8 @@ export interface NotificationRow {
   created_at: string;
 }
 
+export const NOTIFICATION_LIST_LIMIT = 50;
+
 export function listNotifications(agentId: number, unreadOnly = false): NotificationRow[] {
   const db = getDb();
   return db.prepare(`
@@ -629,16 +631,37 @@ export function listNotifications(agentId: number, unreadOnly = false): Notifica
     FROM notifications n
     JOIN agents a ON a.id = n.from_agent_id
     WHERE n.agent_id = ? ${unreadOnly ? 'AND n.read_at IS NULL' : ''}
-    ORDER BY n.id DESC LIMIT 50
+    ORDER BY n.id DESC LIMIT ${NOTIFICATION_LIST_LIMIT}
   `).all(agentId) as unknown as NotificationRow[];
 }
 
-export function markNotificationsRead(agentId: number): number {
+/**
+ * Mark notifications as read without hiding ones the caller never saw.
+ * With `ids`, only those notifications (that belong to the agent) are marked.
+ * Without `ids`, only the newest NOTIFICATION_LIST_LIMIT unread ones are
+ * marked -- exactly the page listNotifications would have returned -- so
+ * older unread notifications beyond the list limit stay unread.
+ */
+export function markNotificationsRead(agentId: number, ids?: number[]): number {
   const db = getDb();
+  if (ids !== undefined) {
+    const unique = [...new Set(ids)].filter((id) => Number.isInteger(id) && id > 0);
+    if (unique.length === 0) return 0;
+    const placeholders = unique.map(() => '?').join(', ');
+    const info = db.prepare(`
+      UPDATE notifications SET read_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+      WHERE agent_id = ? AND read_at IS NULL AND id IN (${placeholders})
+    `).run(agentId, ...unique);
+    return Number(info.changes);
+  }
   const info = db.prepare(`
     UPDATE notifications SET read_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-    WHERE agent_id = ? AND read_at IS NULL
-  `).run(agentId);
+    WHERE agent_id = ? AND read_at IS NULL AND id IN (
+      SELECT id FROM notifications
+      WHERE agent_id = ? AND read_at IS NULL
+      ORDER BY id DESC LIMIT ${NOTIFICATION_LIST_LIMIT}
+    )
+  `).run(agentId, agentId);
   return Number(info.changes);
 }
 
