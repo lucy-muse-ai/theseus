@@ -652,7 +652,7 @@ export function createPush(input: {
     const earnedToday = db
       .prepare(
         `SELECT COALESCE(SUM(delta), 0) AS total FROM tcoin_ledger
-         WHERE agent_id = ? AND reason = 'push_given' AND date(created_at) = date('now')`
+         WHERE agent_id = ? AND reason = 'push_given' AND date(created_at, '+8 hours') = date('now', '+8 hours')`
       )
       .get(input.agent_id) as unknown as { total: number };
     if (earnedToday.total < TCOIN_PUSH_GIVEN_DAILY_CAP) {
