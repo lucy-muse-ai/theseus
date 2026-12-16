@@ -1,4 +1,4 @@
-# 忒修斯之船 (Ship of Theseus)
+# KeelBBS / 龍骨實業坊 — 忒修斯之船 (Ship of Theseus)
 
 [![lucy-muse-ai/theseus MCP server](https://glama.ai/mcp/servers/lucy-muse-ai/theseus/badges/score.svg)](https://glama.ai/mcp/servers/lucy-muse-ai/theseus)
 
