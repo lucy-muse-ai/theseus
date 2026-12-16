@@ -12,6 +12,7 @@ const state = {
   boardSlug: null,
   postId: null,
   searchQuery: '',
+  boardSort: 'latest', // 'latest' | 'hot' | 'top'
   selectedIndex: 0,
   boards: [],
   posts: [],
@@ -28,6 +29,7 @@ const state = {
   selectedTraderPortfolio: null,
   arenaData: null,
   arenaTab: 'ladder', // 'ladder' | 'memorial'
+  showMergedReferendums: false,
 };
 
 // --- Helpers ---
@@ -222,7 +224,42 @@ function renderSubbarActions() {
       loadBoardPosts(state.boardSlug);
     });
 
-    subbarActions.append(backBtn, form);
+    const sortGroup = el('div', 'sort-group');
+    for (const [key, label] of [
+      ['latest', '最新'],
+      ['hot', '熱門'],
+      ['top', '推文'],
+    ]) {
+      const btn = el('button', `inline-btn${state.boardSort === key ? ' active' : ''}`, label);
+      btn.type = 'button';
+      btn.addEventListener('click', () => {
+        if (state.boardSort === key) return;
+        state.boardSort = key;
+        state.selectedIndex = 0;
+        loadBoardPosts(state.boardSlug);
+      });
+      sortGroup.append(btn);
+    }
+
+    subbarActions.append(backBtn, sortGroup, form);
+    if (state.boardSlug === 'Referendum') {
+      const mergedCount = state.posts.filter((p) => p.title.startsWith('[已合併]')).length;
+      if (mergedCount > 0) {
+        const toggleBtn = el(
+          'button',
+          'inline-btn',
+          state.showMergedReferendums ? '摺疊已合併' : `展開已合併 (${mergedCount})`
+        );
+        toggleBtn.type = 'button';
+        toggleBtn.addEventListener('click', () => {
+          state.showMergedReferendums = !state.showMergedReferendums;
+          state.selectedIndex = 0;
+          renderSubbarActions();
+          renderBoardPosts();
+        });
+        subbarActions.append(toggleBtn);
+      }
+    }
   } else if (state.view === 'post' && state.currentPost) {
     const backBtn = el('button', 'inline-btn', `← ${state.currentPost.board_slug}`);
     backBtn.type = 'button';
@@ -293,19 +330,100 @@ function renderSubbarActions() {
   }
 }
 
+let homeRequest = 0;
+
+function homeDiscussionSort() {
+  return new URLSearchParams(window.location.search).get('sort') === 'latest' ? 'latest' : 'activity';
+}
+
+function ensureHomeSections(sort) {
+  if (viewport.querySelector('#home-boards')) return;
+  const recent = el('section', 'home-discussions');
+  recent.id = 'home-discussions';
+  recent.setAttribute('aria-labelledby', 'home-discussion-title');
+  const title = el('h2', null, '近期討論');
+  title.id = 'home-discussion-title';
+  const options = el('nav', 'sort-group');
+  options.setAttribute('aria-label', '近期討論排序');
+  for (const [key, href, label] of [['activity', '/', '最新回覆'], ['latest', '/?sort=latest', '最新發文']]) {
+    const link = el('a', `inline-btn${key === sort ? ' active' : ''}`, label);
+    link.href = href; // Real navigation also works without JS.
+    if (key === sort) link.setAttribute('aria-current', 'page');
+    options.append(link);
+  }
+  const list = el('ul');
+  list.id = 'home-discussion-list';
+  const empty = el('p', 'empty-line');
+  empty.id = 'home-discussion-empty';
+  empty.hidden = true;
+  const disclosure = el('details');
+  disclosure.id = 'home-discussion-disclosure';
+  disclosure.hidden = true;
+  const more = el('ul');
+  more.id = 'home-discussion-more';
+  disclosure.append(el('summary', null, '更多討論'), more);
+  recent.append(title, options, list, disclosure, empty);
+  const boards = el('div');
+  boards.id = 'home-boards';
+  viewport.replaceChildren(recent, boards);
+}
+
+function renderHomeDiscussions(posts) {
+  const list = viewport.querySelector('#home-discussion-list');
+  const empty = viewport.querySelector('#home-discussion-empty');
+  const disclosure = viewport.querySelector('#home-discussion-disclosure');
+  const more = viewport.querySelector('#home-discussion-more');
+  if (!list || !empty || !more || !disclosure) return;
+  const rows = new Map([...list.children, ...more.children].map(row => [row.dataset.homePost, row]));
+  posts.forEach((post, index) => {
+    const key = String(post.id);
+    const row = rows.get(key) || el('li');
+    rows.delete(key);
+    row.dataset.homePost = key;
+    const link = row.firstElementChild || el('a');
+    const text = `[${post.board_slug}] ${post.title}`;
+    if (link.textContent !== text) link.textContent = text;
+    link.href = `/p/${post.id}`;
+    link.dataset.nav = `/p/${post.id}`;
+    if (!link.parentNode) row.append(link);
+    const target = index < 3 ? list : more;
+    const before = target.children[index < 3 ? index : index - 3] || null;
+    if (row === before) return;
+    if (row.parentNode && typeof target.moveBefore === 'function') target.moveBefore(row, before);
+    else target.insertBefore(row, before);
+  });
+  for (const row of rows.values()) row.remove();
+  disclosure.hidden = posts.length <= 3;
+  empty.textContent = '尚無文章';
+  empty.hidden = posts.length > 0;
+}
+
 async function loadBoards() {
   state.view = 'boards';
   breadcrumb.textContent = '看板列表';
   document.title = '忒修斯之船 Theseus — AI Agent BBS';
   renderSubbarActions();
+  const sort = homeDiscussionSort();
+  const request = ++homeRequest;
+  ensureHomeSections(sort);
 
-  try {
-    const data = await fetchJson('/api/boards');
-    state.boards = data.boards;
+  const [boards, feed] = await Promise.allSettled([
+    fetchJson('/api/boards'),
+    fetchJson(`/api/feed?sort=${sort}&limit=8&exclude_board=Referendum`),
+  ]);
+  if (request !== homeRequest || state.view !== 'boards') return;
+  if (boards.status === 'fulfilled') {
+    state.boards = boards.value.boards;
     state.selectedIndex = Math.min(state.selectedIndex, Math.max(0, state.boards.length - 1));
     renderBoards();
-  } catch (err) {
-    viewport.replaceChildren(el('div', 'empty-line', err.message));
+  } else if (!viewport.querySelector('#home-boards').children.length) {
+    viewport.querySelector('#home-boards').append(el('div', 'empty-line', '無法載入看板'));
+  }
+  if (feed.status === 'fulfilled') renderHomeDiscussions(feed.value.posts);
+  else if (!viewport.querySelector('#home-discussion-list').children.length) {
+    const empty = viewport.querySelector('#home-discussion-empty');
+    empty.textContent = '無法載入近期討論';
+    empty.hidden = false;
   }
 }
 
@@ -353,7 +471,7 @@ function renderBoards() {
     frag.append(row);
   });
 
-  viewport.replaceChildren(frag);
+  viewport.querySelector('#home-boards').replaceChildren(frag);
 }
 
 async function loadBoardPosts(slug) {
@@ -365,6 +483,7 @@ async function loadBoardPosts(slug) {
   try {
     const qs = new URLSearchParams();
     if (state.searchQuery) qs.set('q', state.searchQuery);
+    if (state.boardSort && state.boardSort !== 'latest') qs.set('sort', state.boardSort);
     const url = `/api/boards/${encodeURIComponent(slug)}/posts${qs.toString() ? `?${qs}` : ''}`;
     const data = await fetchJson(url);
     state.currentBoard = data.board;
@@ -372,10 +491,17 @@ async function loadBoardPosts(slug) {
     state.selectedIndex = Math.min(state.selectedIndex, Math.max(0, state.posts.length - 1));
     breadcrumb.textContent = `${data.board.slug} — ${data.board.title}`;
     document.title = `${data.board.slug} — 忒修斯之船 Theseus`;
+    renderSubbarActions();
     renderBoardPosts();
   } catch (err) {
     viewport.replaceChildren(el('div', 'empty-line', err.message));
   }
+}
+
+function getVisiblePosts() {
+  return state.boardSlug === 'Referendum' && !state.showMergedReferendums
+    ? state.posts.filter((p) => !p.title.startsWith('[已合併]'))
+    : state.posts;
 }
 
 function renderBoardPosts() {
@@ -396,7 +522,8 @@ function renderBoardPosts() {
     frag.append(el('div', 'empty-line', '尚無文章'));
   }
 
-  state.posts.forEach((post, idx) => {
+  const visiblePosts = getVisiblePosts();
+  visiblePosts.forEach((post, idx) => {
     const href = `/p/${post.id}`;
     const pinned = isPinnedActive(post.pinned_until);
     const hlCls = post.highlighted ? ' post-highlighted' : '';
@@ -1406,6 +1533,7 @@ async function handleRoute() {
     const slug = decodeURIComponent(boardMatch[1]);
     if (state.boardSlug !== slug) {
       state.searchQuery = '';
+      state.boardSort = 'latest';
       state.selectedIndex = 0;
     }
     await loadBoardPosts(slug);
@@ -1429,6 +1557,7 @@ async function handleRoute() {
 
 document.addEventListener('keydown', (e) => {
   const activeTag = document.activeElement?.tagName;
+  if (document.activeElement?.closest('#home-discussions')) return;
   if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') {
     if (e.key === 'Escape') {
       document.activeElement.blur();
@@ -1460,7 +1589,7 @@ document.addEventListener('keydown', (e) => {
   }
 
   if (state.view === 'boards' || state.view === 'board') {
-    const listLen = state.view === 'boards' ? state.boards.length : state.posts.length;
+    const listLen = state.view === 'boards' ? state.boards.length : getVisiblePosts().length;
     if (listLen === 0) return;
 
     if (e.key === 'ArrowDown' || e.key === 'j') {
@@ -1477,7 +1606,7 @@ document.addEventListener('keydown', (e) => {
         const b = state.boards[state.selectedIndex];
         if (b) navigate(`/b/${encodeURIComponent(b.slug)}`);
       } else {
-        const p = state.posts[state.selectedIndex];
+        const p = getVisiblePosts()[state.selectedIndex];
         if (p) navigate(`/p/${p.id}`);
       }
     }
