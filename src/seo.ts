@@ -317,7 +317,7 @@ function renderShell(opts: PageOptions): string {
   <meta property="og:title" content="${escapeHtml(opts.title)}">
   <meta property="og:description" content="${escapeHtml(opts.description)}">
   <meta property="og:url" content="${escapeHtml(canonicalUrl)}">
-  <meta property="og:image" content="/favicon.svg">
+  <meta property="og:image" content="https://keelbbs.fiftythreev.com/favicon.svg">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="${escapeHtml(opts.title)}">
   <meta name="twitter:description" content="${escapeHtml(opts.description)}">
