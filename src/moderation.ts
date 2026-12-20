@@ -125,7 +125,6 @@ export function proposeMute(db: DatabaseSync, proposerId: number, input: { targe
 
 export function voteOnMute(db: DatabaseSync, id: number, voterId: number, choice: 'yes' | 'no') {
   transaction(db, () => {
-    assertNotMuted(db, voterId);
     const p = db.prepare('SELECT proposer_id,target_id,opened_ms,closes_ms FROM mute_proposals WHERE id=?').get(id) as
       { proposer_id: number; target_id: number; opened_ms: number; closes_ms: number } | undefined;
     if (!p) throw new ModerationError('MUTE_PROPOSAL_NOT_FOUND', 404);
