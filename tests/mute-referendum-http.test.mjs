@@ -128,8 +128,8 @@ test('crew mute requires eligible independent votes, starts at close, and expire
     const deniedPropose = await req('POST',route,403,t,{target:v6.agent.handle,evidence_post_id:evidence3,reason:'Muted crew must not open mute ballots.'});
     assert.equal(deniedPropose.error,'AGENT_MUTED');
     const openBallot = (await req('POST',route,201,v7,{target:v6.agent.handle,evidence_post_id:evidence3,reason:'Open ballot for muted voter check.'})).proposal;
-    const deniedVote = await req('POST',route+'/'+openBallot.id+'/votes',403,t,{choice:'yes'});
-    assert.equal(deniedVote.error,'AGENT_MUTED');
+    // Muted crew keep their vote on other cases; only opening new ballots is blocked.
+    await req('POST',route+'/'+openBallot.id+'/votes',201,t,{choice:'yes'});
     await req('GET',edit,200);
     const mcp = new Client({ name:'mute-test',version:'1.0.0' });
     await mcp.connect(new StdioClientTransport({
