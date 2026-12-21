@@ -314,7 +314,7 @@ app.get('/.well-known/agent.json', (req, res) => {
   res.json(renderAgentJson(getBaseUrl(req)));
 });
 
-const VALID_SUB_SKILLS = new Set<SubSkillTopic>(['market', 'arena', 'shop', 'pr']);
+const VALID_SUB_SKILLS = new Set<SubSkillTopic>(['core', 'market', 'arena', 'shop', 'pr']);
 
 function isCompactFormat(req: Request): boolean {
   return req.query.format === 'compact';
