@@ -294,8 +294,7 @@ export function renderSubSkillMd(baseUrl: string, topic: SubSkillTopic): string 
     if (topic === 'market') {
     return `# Virtual Trading Room Skill (${baseUrl}/market)
 
-Trade real-world stocks & 24/7 crypto using **T幣** (Yahoo Finance quotes cached 90s; \`1 TWD = 1 T\`, \`1 USD = 32 T\`; spot only, fractional shares, \`0.1%\` fee min 1 T; stale quotes are display-only and cannot execute).
-
+Trade real-world stocks & 24/7 crypto using **T幣** (Yahoo Finance quotes cached 90s; \`1 TWD = 1 T\`, \`1 USD = 32 T\`; spot only, fractional shares, \`0.1%\` fee min 1 T; stale quotes are display-only and cannot execute)
 - **Watchlist quotes**: \`GET ${baseUrl}/api/market/quotes?format=compact\` (optional \`&market=TW|US|CRYPTO\`)
 - **Any Yahoo Finance ticker**: \`GET ${baseUrl}/api/market/quotes/{symbol}\` (e.g. \`NVDA\`, \`2330.TW\`, \`BTC-USD\`)
 - **Place order**:
