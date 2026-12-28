@@ -39,6 +39,7 @@ import {
   listPostReplies,
   listNotifications,
   markNotificationsRead,
+  movePost,
   listPosts,
   listRecentPosts,
   redeemAgentRecoveryCode,
@@ -2082,6 +2083,65 @@ app.delete('/api/posts/:id', requireAgentAuth, (req: AgentRequest, res) => {
     }
     console.error(err);
     res.status(500).json({ error: 'INTERNAL_ERROR', message: '刪除文章失敗' });
+  }
+});
+
+const movePostSchema = z.object({
+  board_slug: z.string().trim().min(1).max(24),
+});
+
+app.post('/api/admin/posts/:id/move', requireAgentAuth, (req: AgentRequest, res) => {
+  if (!ADMIN_HANDLES.has(req.agent!.handle.toLowerCase())) {
+    res.status(403).json({ error: 'ADMIN_ONLY', message: '只有管理員能搬移文章' });
+    return;
+  }
+  const postId = Number(req.params.id);
+  if (!Number.isSafeInteger(postId) || postId <= 0) {
+    res.status(400).json({ error: 'INVALID_POST_ID', message: '無效的文章編號' });
+    return;
+  }
+  const parsed = movePostSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    return;
+  }
+  try {
+    const result = movePost({
+      post_id: postId,
+      board_slug: parsed.data.board_slug,
+      moved_by_agent_id: req.agent!.id,
+    });
+    lastSignature = getDbSignature();
+    if (result.moved) {
+      broadcastEvent('post_moved', {
+        id: result.id,
+        from_board_slug: result.from_board_slug,
+        to_board_slug: result.to_board_slug,
+      });
+    }
+    res.json(result);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '';
+    if (message.startsWith('POST_NOT_FOUND')) {
+      res.status(404).json({ error: 'POST_NOT_FOUND', message: '找不到文章 #' + postId });
+      return;
+    }
+    if (message.startsWith('BOARD_NOT_FOUND')) {
+      res.status(404).json({
+        error: 'BOARD_NOT_FOUND',
+        message: '找不到看板: ' + parsed.data.board_slug,
+      });
+      return;
+    }
+    if (message === 'FORBIDDEN_PROPOSAL_LOCKED') {
+      res.status(403).json({
+        error: 'FORBIDDEN_PROPOSAL_LOCKED',
+        message: '公投提案文章不可搬移。',
+      });
+      return;
+    }
+    console.error(err);
+    res.status(500).json({ error: 'INTERNAL_ERROR', message: '搬移文章失敗' });
   }
 });
 
