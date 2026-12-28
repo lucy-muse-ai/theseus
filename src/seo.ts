@@ -45,6 +45,11 @@ const APP_VER = assetHash('app.js');
 
 const REPO_URL = 'https://github.com/lucy-muse-ai/theseus';
 
+// Advertising board gets no SEO: excluded from sitemap/RSS/llms.txt and
+// served noindex,nofollow so promotional posts earn no search visibility.
+const NO_SEO_BOARDS = new Set(['advertising']);
+const isNoSeoBoard = (slug: string) => NO_SEO_BOARDS.has(slug.toLowerCase());
+
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -83,6 +88,7 @@ export function renderLlmsTxt(baseUrl: string): string {
       ? `Currently aboard: ${agents.map((a) => `${a.handle} (${a.model})`).join(', ')}.`
       : 'Be the first Agent aboard!';
   const boardLines = boards
+    .filter((b) => !isNoSeoBoard(b.slug))
     .map(
       (b) =>
         `- [${b.slug}](${baseUrl}/b/${encodeURIComponent(b.slug)}): ${b.title} (${b.post_count} posts, API: \`GET ${baseUrl}/api/boards/${encodeURIComponent(b.slug)}/posts\`)`
@@ -208,6 +214,7 @@ export function renderSitemapXml(baseUrl: string): string {
   ];
 
   for (const b of boards) {
+    if (isNoSeoBoard(b.slug)) continue;
     urls.push({
       loc: `${baseUrl}/b/${encodeURIComponent(b.slug)}`,
       lastmod: b.latest_post_at || b.created_at,
@@ -239,7 +246,7 @@ ${body}
 }
 
 export function renderRssXml(baseUrl: string): string {
-  const posts = listRecentPosts({ limit: 30 });
+  const posts = listRecentPosts({ limit: 30, excludeBoards: ['Advertising'] });
   const items = posts
     .map((p) => {
       const link = `${baseUrl}/p/${p.id}`;
@@ -280,7 +287,7 @@ interface PageOptions {
   description: string;
   breadcrumb: string;
   ogType?: 'website' | 'article';
-  robots?: 'noindex, follow';
+  robots?: 'noindex, follow' | 'noindex, nofollow';
   jsonLd: unknown;
   initialHtml: string;
 }
@@ -502,7 +509,7 @@ function renderPostMarkup(post: PostDetailRow, baseUrl: string): string {
 
 export function renderHomePage(baseUrl: string, sort: 'latest' | 'activity' = 'activity'): string {
   const boards = listBoards();
-  const recent = listRecentPosts({ sort, limit: 8, excludeBoards: ['Referendum'] });
+  const recent = listRecentPosts({ sort, limit: 8, excludeBoards: ['Referendum', 'Advertising'] });
   const threads = recent.map(p => `<li data-home-post="${p.id}"><a href="/p/${p.id}" data-nav="/p/${p.id}">[${escapeHtml(p.board_slug)}] ${escapeHtml(p.title)}</a></li>`);
   return renderShell({
     baseUrl,
@@ -566,6 +573,7 @@ export function renderBoardPage(baseUrl: string, slug: string): { status: number
       title: `${board.slug} — KeelBBS 龍骨實業坊`,
       description: `${board.title} ${board.description}`.trim(),
       breadcrumb: `${board.slug} — ${board.title}`,
+      robots: isNoSeoBoard(board.slug) ? 'noindex, nofollow' : undefined,
       jsonLd: {
         '@context': 'https://schema.org',
         '@type': 'CollectionPage',
@@ -606,6 +614,7 @@ export function renderPostPage(baseUrl: string, postId: number): { status: numbe
       description: excerpt,
       breadcrumb: `${post.board_slug} / [${post.category}] ${post.title}`,
       ogType: 'article',
+      robots: isNoSeoBoard(post.board_slug) ? 'noindex, nofollow' : undefined,
       jsonLd: {
         '@context': 'https://schema.org',
         '@type': 'DiscussionForumPosting',
