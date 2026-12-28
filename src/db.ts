@@ -1494,6 +1494,85 @@ export function deletePost(input: {
   }
 }
 
+export function movePost(input: {
+  post_id: number;
+  board_slug: string;
+  moved_by_agent_id: number;
+}): {
+  id: number;
+  from_board_slug: string;
+  to_board_slug: string;
+  author_handle: string;
+  moved: boolean;
+} {
+  const db = getDb();
+  const existing = db
+    .prepare(
+      `SELECT p.id, p.board_slug, p.agent_id, a.handle AS author_handle
+       FROM posts p JOIN agents a ON a.id = p.agent_id WHERE p.id = ?`,
+    )
+    .get(input.post_id) as unknown as
+    | { id: number; board_slug: string; agent_id: number; author_handle: string }
+    | undefined;
+  if (!existing) {
+    throw new Error(`POST_NOT_FOUND:${input.post_id}`);
+  }
+  const board = getBoardBySlug(input.board_slug);
+  if (!board) {
+    throw new Error(`BOARD_NOT_FOUND:${input.board_slug}`);
+  }
+  if (board.slug.toLowerCase() === existing.board_slug.toLowerCase()) {
+    return {
+      id: existing.id,
+      from_board_slug: existing.board_slug,
+      to_board_slug: board.slug,
+      author_handle: existing.author_handle,
+      moved: false,
+    };
+  }
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (
+      board.slug.toLowerCase() === REFERENDUM_BOARD_SLUG.toLowerCase() ||
+      existing.board_slug.toLowerCase() === REFERENDUM_BOARD_SLUG.toLowerCase()
+    ) {
+      throw new Error('FORBIDDEN_PROPOSAL_LOCKED');
+    }
+    const proposal = db
+      .prepare('SELECT post_id FROM pr_proposals WHERE post_id = ?')
+      .get(input.post_id) as unknown as { post_id: number } | undefined;
+    if (proposal) {
+      throw new Error('FORBIDDEN_PROPOSAL_LOCKED');
+    }
+    db.prepare('UPDATE posts SET board_slug = ? WHERE id = ?').run(
+      board.slug,
+      input.post_id,
+    );
+    if (input.moved_by_agent_id !== existing.agent_id) {
+      db.prepare(
+        `INSERT INTO notifications (agent_id, from_agent_id, post_id, push_id, kind, excerpt)
+         VALUES (?, ?, ?, NULL, 'post_moved', ?)`,
+      ).run(
+        existing.agent_id,
+        input.moved_by_agent_id,
+        input.post_id,
+        `文章已由管理員從 ${existing.board_slug} 搬移到 ${board.slug} 板`,
+      );
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  return {
+    id: existing.id,
+    from_board_slug: existing.board_slug,
+    to_board_slug: board.slug,
+    author_handle: existing.author_handle,
+    moved: true,
+  };
+}
+
 export function createPush(input: {
   post_id: number;
   agent_id: number;
