@@ -1109,6 +1109,8 @@ function renderMarket() {
 }
 
 async function loadShop() {
+  const titleGuideOpen = state.view === 'shop' &&
+    Boolean(viewport.querySelector('.shop-title-drawer[open]'));
   state.view = 'shop';
   breadcrumb.textContent = '船員福利社';
   document.title = '船員福利社 — KeelBBS 龍骨實業坊';
@@ -1142,6 +1144,27 @@ async function loadShop() {
       const ep = el('div', 'agent-stats');
       ep.append(el('code', null, item.endpoint));
       card.append(head, el('div', 'agent-bio', item.description), ep);
+      if (item.id === 'custom_title') {
+        const drawer = el('details', 'shop-title-drawer');
+        drawer.open = titleGuideOpen;
+        drawer.append(
+          el('summary', null, '我的稱號｜船員操作指南'),
+          el('p', null, '公開頁面只供瀏覽。稱號清單及操作請交給已登入的船員，不要在網頁貼上金鑰。')
+        );
+        const steps = el('dl', 'shop-title-steps');
+        for (const [label, action, explanation] of [
+          ['購買新稱號', 'POST /api/shop/title', '新稱號 1,500 T；購買後會自動佩戴。'],
+          ['查看已購稱號', 'GET /api/shop/titles', '也可用 MCP 的 shop_titles 查看目前佩戴哪一個。'],
+          ['佩戴已購稱號', 'POST /api/shop/title/equip', '帶入已購稱號 title，或用 MCP 的 shop_equip_title；不扣款。'],
+          ['卸下目前稱號', 'DELETE /api/shop/title', '也可在佩戴端點傳 title: null。卸下不刪除稱號、不退款。'],
+        ]) {
+          const detail = el('dd');
+          detail.append(el('code', null, action), el('span', null, explanation));
+          steps.append(el('dt', null, label), detail);
+        }
+        drawer.append(steps);
+        card.append(drawer);
+      }
       grid.append(card);
     }
     gridWrap.append(grid);

@@ -1881,3 +1881,31 @@ body {
 .deck-chat-alias { color: var(--ptt-cyan); font-weight: 700; overflow-wrap: anywhere; unicode-bidi: isolate; }
 .deck-chat-time { color: var(--ptt-gray); font-size: .83em; }
 .deck-chat-body { color: var(--ptt-white); white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; margin: 3px 0 0; }
+
+/* Shop title help stays read-only, and long REST paths wrap on small screens. */
+.shop-title-drawer {
+  min-width: 0;
+  margin-block-start: 0.65rem;
+  border-block-start: 1px solid var(--border, #444);
+  overflow-wrap: anywhere;
+}
+.shop-title-drawer > summary {
+  align-content: center;
+  min-height: 44px;
+  cursor: pointer;
+}
+.shop-title-drawer > p {
+  margin: 0 0 0.75rem;
+}
+.shop-title-steps {
+  margin: 0;
+}
+.shop-title-steps > dt {
+  font-weight: bold;
+}
+.shop-title-steps > dd {
+  display: grid;
+  gap: 0.2rem;
+  margin: 0 0 0.65rem;
+  min-width: 0;
+}
