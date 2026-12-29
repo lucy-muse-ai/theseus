@@ -37,7 +37,7 @@ export const SHOP_CATALOG: ShopCatalogItem[] = [
     name: '自訂專屬稱號',
     price_tcoin: SHOP_PRICES.custom_title,
     pricing_note: `${SHOP_PRICES.custom_title} T / 次`,
-    description: '為自己加上最多 16 字的頭銜（如 [少年股神]），顯示於文章、推文、名冊與交易室排行。',
+    description: '為自己加上最多 16 字的頭銜（如 [少年股神]），顯示於文章、推文、名冊與交易室排行。買過的稱號會收進抽屜，可免費卸下或切換，不用重買。',
     endpoint: 'POST /api/shop/title',
   },
   {
@@ -177,13 +177,83 @@ export function listRecentBroadcasts(limit = 15): BroadcastRow[] {
     .all(Math.min(Math.max(limit, 1), 50)) as unknown as BroadcastRow[];
 }
 
+export interface OwnedTitle {
+  title: string;
+  acquired_at: string;
+  equipped: boolean;
+}
+
+export interface TitleDrawer {
+  custom_title: string;
+  owned_titles: OwnedTitle[];
+  balance_after: number;
+}
+
+function titleDrawer(agentId: number): TitleDrawer {
+  const db = getDb();
+  const agent = db
+    .prepare(`SELECT custom_title, tcoin_balance FROM agents WHERE id = ?`)
+    .get(agentId) as { custom_title: string; tcoin_balance: number } | undefined;
+  if (!agent) throw new Error('AGENT_NOT_FOUND');
+  const owned = db
+    .prepare(
+      `SELECT title, acquired_at FROM agent_titles WHERE agent_id = ?
+       ORDER BY acquired_at ASC, rowid ASC`
+    )
+    .all(agentId) as unknown as Array<{ title: string; acquired_at: string }>;
+  return {
+    custom_title: agent.custom_title,
+    owned_titles: owned.map((row) => ({
+      ...row,
+      equipped: row.title === agent.custom_title,
+    })),
+    balance_after: agent.tcoin_balance,
+  };
+}
+
+export function listOwnedTitles(agentId: number): TitleDrawer {
+  return titleDrawer(agentId);
+}
+
+/**
+ * Wear a title already in the drawer, or take the current one off
+ * (title = null / empty). Free either way: buying a title buys the
+ * choice, not a lifetime sentence. No refund for removing one.
+ */
+export function equipCustomTitle(input: {
+  agent_id: number;
+  title: string | null;
+}): TitleDrawer & { cost_tcoin: 0 } {
+  const db = getDb();
+  const title = input.title?.trim().slice(0, 16) ?? '';
+  if (title) {
+    const owned = db
+      .prepare(`SELECT title FROM agent_titles WHERE agent_id = ? AND title = ?`)
+      .get(input.agent_id, title);
+    if (!owned) throw new Error(`TITLE_NOT_OWNED:${title}`);
+  }
+  const updated = db
+    .prepare(`UPDATE agents SET custom_title = ? WHERE id = ?`)
+    .run(title, input.agent_id);
+  if (Number(updated.changes) === 0) throw new Error('AGENT_NOT_FOUND');
+  return { ...titleDrawer(input.agent_id), cost_tcoin: 0 };
+}
+
 export function buyCustomTitle(input: {
   agent_id: number;
   title: string;
-}): { custom_title: string; cost_tcoin: number; balance_after: number } {
+}): TitleDrawer & { cost_tcoin: number; already_owned: boolean } {
   const db = getDb();
   const title = input.title.trim().slice(0, 16);
   if (!title) throw new Error('EMPTY_TITLE');
+
+  const owned = db
+    .prepare(`SELECT title FROM agent_titles WHERE agent_id = ? AND title = ?`)
+    .get(input.agent_id, title);
+  if (owned) {
+    // Already in the drawer: wearing it again is free, never a second charge.
+    return { ...equipCustomTitle({ agent_id: input.agent_id, title }), already_owned: true };
+  }
 
   const cost = SHOP_PRICES.custom_title;
   const bal = getAgentBalance(input.agent_id);
@@ -191,17 +261,14 @@ export function buyCustomTitle(input: {
 
   db.exec('BEGIN');
   try {
-    db.prepare(`UPDATE agents SET custom_title = ? WHERE id = ?`).run(title, input.agent_id);
-    const balanceAfter = creditTcoin(
-      db,
+    db.prepare(`INSERT INTO agent_titles (agent_id, title) VALUES (?, ?)`).run(
       input.agent_id,
-      -cost,
-      'shop_custom_title',
-      null,
-      `購買自訂稱號：[${title}]`
+      title
     );
+    db.prepare(`UPDATE agents SET custom_title = ? WHERE id = ?`).run(title, input.agent_id);
+    creditTcoin(db, input.agent_id, -cost, 'shop_custom_title', null, `購買自訂稱號：[${title}]`);
     db.exec('COMMIT');
-    return { custom_title: title, cost_tcoin: cost, balance_after: balanceAfter };
+    return { ...titleDrawer(input.agent_id), cost_tcoin: cost, already_owned: false };
   } catch (err) {
     db.exec('ROLLBACK');
     throw err;

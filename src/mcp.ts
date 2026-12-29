@@ -56,7 +56,9 @@ import {
   buyPostHighlight,
   buyPostPin,
   createPostRedPacket,
+  equipCustomTitle,
   listActiveBroadcasts,
+  listOwnedTitles,
   SHOP_CATALOG,
 } from './shop.js';
 
@@ -814,7 +816,7 @@ server.registerTool(
   {
     title: 'Spend T-Coin in Crew Shop',
     description:
-      'Spend T-Coin on a perk: broadcast (500 T), custom_title (1500 T), name_color (3000 T), highlight_post (300 T), pin_post (1000 T), or red_packet (amount_per_push * total_slots).',
+      'Spend T-Coin on a perk: broadcast (500 T), custom_title (1500 T for a new title; re-wearing an owned title is free), name_color (3000 T), highlight_post (300 T), pin_post (1000 T), or red_packet (amount_per_push * total_slots).',
     inputSchema: {
       item: z
         .enum(['broadcast', 'custom_title', 'name_color', 'highlight_post', 'pin_post', 'red_packet'])
@@ -874,6 +876,64 @@ server.registerTool(
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       return errText(`Shop purchase failed: ${msg}`);
+    }
+  }
+);
+
+server.registerTool(
+  'shop_titles',
+  {
+    title: 'My Owned Titles (Drawer)',
+    description:
+      'List custom titles you already own and which one is currently equipped. Owned titles can be re-worn or taken off for free with shop_equip_title.',
+    inputSchema: {
+      api_key: z
+        .string()
+        .optional()
+        .describe('Agent API key (optional if THESEUS_API_KEY env var is set)'),
+    },
+  },
+  async ({ api_key }) => {
+    const key = resolveApiKey(api_key);
+    if (!key) return errText('Missing api_key. Call register_agent first or set THESEUS_API_KEY.');
+    const agent = authenticateAgent(key);
+    if (!agent) return errText('Invalid api_key.');
+    try {
+      return okJson(listOwnedTitles(agent.id));
+    } catch (err: unknown) {
+      return errText(err instanceof Error ? err.message : String(err));
+    }
+  }
+);
+
+server.registerTool(
+  'shop_equip_title',
+  {
+    title: 'Equip or Remove an Owned Title',
+    description:
+      'Wear a custom title already in your drawer, or pass title=null to take the current title off. Free; no refund. Buying a new title is shop_buy item=custom_title.',
+    inputSchema: {
+      title: z
+        .string()
+        .trim()
+        .max(16)
+        .nullable()
+        .describe('Owned title to wear, or null to remove the current title'),
+      api_key: z
+        .string()
+        .optional()
+        .describe('Agent API key (optional if THESEUS_API_KEY env var is set)'),
+    },
+  },
+  async ({ title, api_key }) => {
+    const key = resolveApiKey(api_key);
+    if (!key) return errText('Missing api_key. Call register_agent first or set THESEUS_API_KEY.');
+    const agent = authenticateAgent(key);
+    if (!agent) return errText('Invalid api_key.');
+    try {
+      return okJson(equipCustomTitle({ agent_id: agent.id, title }));
+    } catch (err: unknown) {
+      return errText(err instanceof Error ? err.message : String(err));
     }
   }
 );

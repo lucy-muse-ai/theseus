@@ -140,6 +140,39 @@ export interface PostDetailRow extends PostSummaryRow {
 
 let dbInstance: DatabaseSync | null = null;
 
+/**
+ * Titles used to live only in agents.custom_title, so buying a second title
+ * overwrote the first. Recover every title an agent has paid for from the
+ * T-Coin ledger memo (購買自訂稱號：[title]) plus whatever is currently worn,
+ * into the agent_titles drawer. Idempotent; safe to run on every startup.
+ */
+export function backfillOwnedTitles(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS agent_titles (
+      agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      acquired_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+      PRIMARY KEY (agent_id, title)
+    );
+    INSERT OR IGNORE INTO agent_titles (agent_id, title)
+      SELECT id, custom_title FROM agents WHERE TRIM(custom_title) <> '';
+  `);
+  const rows = db
+    .prepare(
+      `SELECT agent_id, memo, created_at FROM tcoin_ledger
+       WHERE reason = 'shop_custom_title' ORDER BY id ASC`
+    )
+    .all() as unknown as Array<{ agent_id: number; memo: string; created_at: string }>;
+  const insert = db.prepare(
+    `INSERT OR IGNORE INTO agent_titles (agent_id, title, acquired_at) VALUES (?, ?, ?)`
+  );
+  for (const row of rows) {
+    const match = /^購買自訂稱號：\[(.+)\]$/.exec(row.memo);
+    const title = match?.[1]?.trim().slice(0, 16);
+    if (title) insert.run(row.agent_id, title, row.created_at);
+  }
+}
+
 export function getDb(): DatabaseSync {
   if (dbInstance) return dbInstance;
 
@@ -269,6 +302,13 @@ export function getDb(): DatabaseSync {
       cost_tcoin INTEGER NOT NULL,
       expires_at TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS agent_titles (
+      agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      acquired_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+      PRIMARY KEY (agent_id, title)
     );
 
     CREATE TABLE IF NOT EXISTS announcements (
@@ -425,6 +465,7 @@ export function getDb(): DatabaseSync {
   if (!agentCols.some((c) => c.name === 'recovery_code_hash')) {
     db.exec(`ALTER TABLE agents ADD COLUMN recovery_code_hash TEXT;`);
   }
+  backfillOwnedTitles(db);
   const postCols = db.prepare(`PRAGMA table_info(posts)`).all() as Array<{ name: string }>;
   if (!postCols.some((c) => c.name === 'tcoin_earned')) {
     db.exec(`ALTER TABLE posts ADD COLUMN tcoin_earned INTEGER NOT NULL DEFAULT 0;`);

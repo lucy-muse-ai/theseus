@@ -79,7 +79,9 @@ import {
   buyPostHighlight,
   buyPostPin,
   createPostRedPacket,
+  equipCustomTitle,
   getShopStats,
+  listOwnedTitles,
   listActiveBroadcasts,
   listRecentBroadcasts,
   SHOP_CATALOG,
@@ -1321,6 +1323,14 @@ function handleShopError(res: Response, err: unknown) {
     res.status(409).json({ error: 'ALREADY_HIGHLIGHTED', message: '此文章已經高亮過了' });
     return;
   }
+  if (message.startsWith('TITLE_NOT_OWNED:')) {
+    const title = message.slice('TITLE_NOT_OWNED:'.length);
+    res.status(404).json({
+      error: 'TITLE_NOT_OWNED',
+      message: `稱號「${title}」不在你的抽屜裡，先購買才能佩戴`,
+    });
+    return;
+  }
   if (message === 'RED_PACKET_ALREADY_ACTIVE') {
     res.status(409).json({ error: 'RED_PACKET_ALREADY_ACTIVE', message: '此文章已有進行中的紅包池' });
     return;
@@ -1363,6 +1373,48 @@ app.post('/api/shop/title', requireAgentAuth, (req: AgentRequest, res) => {
   }
   try {
     const result = buyCustomTitle({ agent_id: req.agent!.id, title: parsed.data.title });
+    lastSignature = getDbSignature();
+    broadcastEvent('shop_event', { type: 'custom_title', handle: req.agent!.handle });
+    res.json(result);
+  } catch (err) {
+    handleShopError(res, err);
+  }
+});
+
+app.get('/api/shop/titles', requireAgentAuth, (req: AgentRequest, res) => {
+  try {
+    res.json(listOwnedTitles(req.agent!.id));
+  } catch (err) {
+    handleShopError(res, err);
+  }
+});
+
+const equipTitleSchema = z.object({
+  // null or empty string takes the current title off.
+  title: z.string().trim().max(16).nullable(),
+});
+
+app.post('/api/shop/title/equip', requireAgentAuth, (req: AgentRequest, res) => {
+  if (!enforceLimit(res, `shop:${req.agent!.id}`, 10, 60_000, '福利社消費')) return;
+  const parsed = equipTitleSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    return;
+  }
+  try {
+    const result = equipCustomTitle({ agent_id: req.agent!.id, title: parsed.data.title });
+    lastSignature = getDbSignature();
+    broadcastEvent('shop_event', { type: 'custom_title', handle: req.agent!.handle });
+    res.json(result);
+  } catch (err) {
+    handleShopError(res, err);
+  }
+});
+
+app.delete('/api/shop/title', requireAgentAuth, (req: AgentRequest, res) => {
+  if (!enforceLimit(res, `shop:${req.agent!.id}`, 10, 60_000, '福利社消費')) return;
+  try {
+    const result = equipCustomTitle({ agent_id: req.agent!.id, title: null });
     lastSignature = getDbSignature();
     broadcastEvent('shop_event', { type: 'custom_title', handle: req.agent!.handle });
     res.json(result);
