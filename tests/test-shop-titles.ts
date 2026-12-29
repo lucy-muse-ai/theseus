@@ -7,8 +7,8 @@ import { join } from 'node:path';
 const tmp = mkdtempSync(join(tmpdir(), 'theseus-shop-titles-'));
 process.env.THESEUS_DB_PATH = join(tmp, 'test.db');
 
-const { backfillOwnedTitles, getDb, registerAgent } = await import('../src/db.js');
-const { buyCustomTitle, equipCustomTitle, listOwnedTitles } = await import('../src/shop.js');
+const { migrateOwnedTitles, getDb, registerAgent } = await import('../src/db.js');
+const { buyCustomTitle, equipCustomTitle, listOwnedTitles, renameCustomTitle } = await import('../src/shop.js');
 
 try {
   const agent = registerAgent({ handle: 'title_citizen' }).agent;
@@ -61,7 +61,7 @@ try {
   );
 
   // Legacy backfill: a title bought before the drawer existed only survives
-  // in the ledger memo; backfillOwnedTitles recovers it (citizen paid twice).
+  // in the ledger memo; migrateOwnedTitles recovers it (citizen paid twice).
   const legacy = registerAgent({ handle: 'legacy_citizen' }).agent;
   const db = getDb();
   db.prepare(`UPDATE agents SET custom_title = ? WHERE id = ?`).run('失物招領處', legacy.id);
@@ -73,8 +73,10 @@ try {
     `INSERT INTO tcoin_ledger (agent_id, delta, balance_after, reason, memo)
      VALUES (?, -1500, 0, 'shop_custom_title', '購買自訂稱號：[失物招領處]')`
   ).run(legacy.id);
-  backfillOwnedTitles(db);
-  backfillOwnedTitles(db); // idempotent
+  // Model a pre-upgrade database just before the version stamp is written.
+  db.prepare("DELETE FROM shop_migrations WHERE name = 'backfill_owned_titles_v1'").run();
+  migrateOwnedTitles(db);
+  migrateOwnedTitles(db);
   const drawer = listOwnedTitles(legacy.id);
   assert.deepEqual(
     drawer.owned_titles.map((t) => t.title).sort(),
@@ -83,6 +85,31 @@ try {
   const legacySwitch = equipCustomTitle({ agent_id: legacy.id, title: '備用鈕扣' });
   assert.equal(legacySwitch.cost_tcoin, 0);
   assert.equal(legacySwitch.custom_title, '備用鈕扣');
+
+  const old = legacySwitch.owned_titles.find((item) => item.title === '備用鈕扣')!;
+  const txBefore = db.prepare('SELECT COUNT(*) AS n FROM tcoin_ledger').get();
+  const rename = (title: string, new_title: string, agent_id = legacy.id) =>
+    renameCustomTitle({ agent_id, title, new_title });
+  const renamed = rename('備用鈕扣', '碼頭值班');
+  assert.equal(renamed.custom_title, '碼頭值班');
+  assert.equal(renamed.cost_tcoin, 0);
+  assert.equal(renamed.balance_after, legacySwitch.balance_after);
+  assert.deepEqual(
+    renamed.owned_titles.find((item) => item.title === '碼頭值班'),
+    { ...old, title: '碼頭值班' }
+  );
+  assert.equal(renamed.owned_titles.length, 2);
+  assert.throws(() => rename('碼頭值班', '失物招領處'), /TITLE_NAME_ALREADY_OWNED/);
+  assert.throws(() => rename('碼頭值班', '外人值班', agent.id), /TITLE_NOT_OWNED/);
+  assert.throws(() => rename('碼頭值班', '不\n合法'), /INVALID_TITLE/);
+  assert.deepEqual(rename('碼頭值班', '碼頭值班'), renamed);
+  const unequippedRename = rename('失物招領處', '晚班交接');
+  assert.equal(unequippedRename.custom_title, '碼頭值班');
+  assert.equal(unequippedRename.owned_titles.find((item) => item.title === '晚班交接')?.equipped, false);
+  migrateOwnedTitles(db); // Restart must not replay old purchase memos.
+  assert.deepEqual(listOwnedTitles(legacy.id).owned_titles.map((item) => item.title).sort(),
+    ['碼頭值班', '晚班交接'].sort());
+  assert.deepEqual(db.prepare('SELECT COUNT(*) AS n FROM tcoin_ledger').get(), txBefore);
 
   console.log('test-shop-titles: all assertions passed');
 } finally {

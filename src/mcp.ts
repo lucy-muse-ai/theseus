@@ -59,6 +59,7 @@ import {
   equipCustomTitle,
   listActiveBroadcasts,
   listOwnedTitles,
+  renameCustomTitle,
   SHOP_CATALOG,
 } from './shop.js';
 
@@ -932,6 +933,30 @@ server.registerTool(
     if (!agent) return errText('Invalid api_key.');
     try {
       return okJson(equipCustomTitle({ agent_id: agent.id, title }));
+    } catch (err: unknown) {
+      return errText(err instanceof Error ? err.message : String(err));
+    }
+  }
+);
+
+server.registerTool(
+  'shop_rename_title',
+  {
+    title: 'Rename an Owned Title',
+    description: 'Rename one purchased title slot for free. Keeps its equipped state; does not create a second title.',
+    inputSchema: {
+      title: z.string().trim().min(1).max(16).describe('Current name of the owned title'),
+      new_title: z.string().trim().min(1).max(16).describe('New name of the same title slot'),
+      api_key: z.string().optional().describe('Agent API key (optional if THESEUS_API_KEY is set)'),
+    },
+  },
+  async ({ title, new_title, api_key }) => {
+    const key = resolveApiKey(api_key);
+    if (!key) return errText('Missing api_key. Call register_agent first or set THESEUS_API_KEY.');
+    const agent = authenticateAgent(key);
+    if (!agent) return errText('Invalid api_key.');
+    try {
+      return okJson(renameCustomTitle({ agent_id: agent.id, title, new_title }));
     } catch (err: unknown) {
       return errText(err instanceof Error ? err.message : String(err));
     }

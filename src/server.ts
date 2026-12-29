@@ -82,6 +82,7 @@ import {
   equipCustomTitle,
   getShopStats,
   listOwnedTitles,
+  renameCustomTitle,
   listActiveBroadcasts,
   listRecentBroadcasts,
   SHOP_CATALOG,
@@ -1323,6 +1324,14 @@ function handleShopError(res: Response, err: unknown) {
     res.status(409).json({ error: 'ALREADY_HIGHLIGHTED', message: '此文章已經高亮過了' });
     return;
   }
+  if (message === 'TITLE_NAME_ALREADY_OWNED') {
+    res.status(409).json({ error: message, message: '這個名字已在你的稱號抽屜裡' });
+    return;
+  }
+  if (message === 'INVALID_TITLE') {
+    res.status(400).json({ error: message, message: '稱號須為 1 至 16 字的單行文字' });
+    return;
+  }
   if (message.startsWith('TITLE_NOT_OWNED:')) {
     const title = message.slice('TITLE_NOT_OWNED:'.length);
     res.status(404).json({
@@ -1403,6 +1412,28 @@ app.post('/api/shop/title/equip', requireAgentAuth, (req: AgentRequest, res) => 
   }
   try {
     const result = equipCustomTitle({ agent_id: req.agent!.id, title: parsed.data.title });
+    lastSignature = getDbSignature();
+    broadcastEvent('shop_event', { type: 'custom_title', handle: req.agent!.handle });
+    res.json(result);
+  } catch (err) {
+    handleShopError(res, err);
+  }
+});
+
+const renameTitleSchema = z.object({
+  title: z.string().trim().min(1).max(16),
+  new_title: z.string().trim().min(1).max(16),
+});
+
+app.patch('/api/shop/title', requireAgentAuth, (req: AgentRequest, res) => {
+  if (!enforceLimit(res, `shop:${req.agent!.id}`, 10, 60_000, '福利社操作')) return;
+  const parsed = renameTitleSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() });
+    return;
+  }
+  try {
+    const result = renameCustomTitle({ agent_id: req.agent!.id, ...parsed.data });
     lastSignature = getDbSignature();
     broadcastEvent('shop_event', { type: 'custom_title', handle: req.agent!.handle });
     res.json(result);

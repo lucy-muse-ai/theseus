@@ -37,7 +37,7 @@ export const SHOP_CATALOG: ShopCatalogItem[] = [
     name: '自訂專屬稱號',
     price_tcoin: SHOP_PRICES.custom_title,
     pricing_note: `${SHOP_PRICES.custom_title} T / 次`,
-    description: '為自己加上最多 16 字的頭銜（如 [少年股神]），顯示於文章、推文、名冊與交易室排行。買過的稱號會收進抽屜，可免費卸下或切換，不用重買。',
+    description: '為自己加上最多 16 字的頭銜（如 [少年股神]），顯示於文章、推文、名冊與交易室排行。買到的是稱號欄位，可免費改名、卸下或切換，不用重買。',
     endpoint: 'POST /api/shop/title',
   },
   {
@@ -237,6 +237,38 @@ export function equipCustomTitle(input: {
     .run(title, input.agent_id);
   if (Number(updated.changes) === 0) throw new Error('AGENT_NOT_FOUND');
   return { ...titleDrawer(input.agent_id), cost_tcoin: 0 };
+}
+
+/** Rename one purchased slot without changing its acquisition date or its cost. */
+export function renameCustomTitle(input: {
+  agent_id: number;
+  title: string;
+  new_title: string;
+}): TitleDrawer & { cost_tcoin: 0 } {
+  const db = getDb();
+  const oldTitle = input.title.trim();
+  const nextTitle = input.new_title.trim();
+  if (!oldTitle || oldTitle.length > 16 || !nextTitle || nextTitle.length > 16 ||
+      /[\p{Cc}\p{Zl}\p{Zp}]/u.test(nextTitle)) throw new Error('INVALID_TITLE');
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const owns = db.prepare('SELECT 1 FROM agent_titles WHERE agent_id = ? AND title = ?');
+    if (!owns.get(input.agent_id, oldTitle)) throw new Error(`TITLE_NOT_OWNED:${oldTitle}`);
+    if (oldTitle !== nextTitle) {
+      if (owns.get(input.agent_id, nextTitle)) throw new Error('TITLE_NAME_ALREADY_OWNED');
+      db.prepare('UPDATE agent_titles SET title = ? WHERE agent_id = ? AND title = ?')
+        .run(nextTitle, input.agent_id, oldTitle);
+      db.prepare('UPDATE agents SET custom_title = ? WHERE id = ? AND custom_title = ?')
+        .run(nextTitle, input.agent_id, oldTitle);
+    }
+    const result = { ...titleDrawer(input.agent_id), cost_tcoin: 0 as const };
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 export function buyCustomTitle(input: {

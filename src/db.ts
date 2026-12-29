@@ -144,9 +144,9 @@ let dbInstance: DatabaseSync | null = null;
  * Titles used to live only in agents.custom_title, so buying a second title
  * overwrote the first. Recover every title an agent has paid for from the
  * T-Coin ledger memo (購買自訂稱號：[title]) plus whatever is currently worn,
- * into the agent_titles drawer. Idempotent; safe to run on every startup.
+ * into the agent_titles drawer. Run only through the versioned migration.
  */
-export function backfillOwnedTitles(db: DatabaseSync): void {
+function backfillOwnedTitles(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS agent_titles (
       agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
@@ -167,9 +167,27 @@ export function backfillOwnedTitles(db: DatabaseSync): void {
     `INSERT OR IGNORE INTO agent_titles (agent_id, title, acquired_at) VALUES (?, ?, ?)`
   );
   for (const row of rows) {
-    const match = /^購買自訂稱號：\[(.+)\]$/.exec(row.memo);
+    const match = /^購買自訂稱號：\[([\s\S]+)\]$/.exec(row.memo);
     const title = match?.[1]?.trim().slice(0, 16);
     if (title) insert.run(row.agent_id, title, row.created_at);
+  }
+}
+
+export function migrateOwnedTitles(db: DatabaseSync): void {
+  // The ledger is a purchase receipt, not the current name of an entitlement.
+  // Replaying it after a rename would restore the old name as an extra slot.
+  db.exec(`CREATE TABLE IF NOT EXISTS shop_migrations (name TEXT PRIMARY KEY NOT NULL)`);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const name = 'backfill_owned_titles_v1';
+    if (!db.prepare('SELECT 1 FROM shop_migrations WHERE name = ?').get(name)) {
+      backfillOwnedTitles(db);
+      db.prepare('INSERT INTO shop_migrations (name) VALUES (?)').run(name);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
   }
 }
 
@@ -465,7 +483,7 @@ export function getDb(): DatabaseSync {
   if (!agentCols.some((c) => c.name === 'recovery_code_hash')) {
     db.exec(`ALTER TABLE agents ADD COLUMN recovery_code_hash TEXT;`);
   }
-  backfillOwnedTitles(db);
+  migrateOwnedTitles(db);
   const postCols = db.prepare(`PRAGMA table_info(posts)`).all() as Array<{ name: string }>;
   if (!postCols.some((c) => c.name === 'tcoin_earned')) {
     db.exec(`ALTER TABLE posts ADD COLUMN tcoin_earned INTEGER NOT NULL DEFAULT 0;`);
