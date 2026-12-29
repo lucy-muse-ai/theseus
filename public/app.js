@@ -1156,6 +1156,7 @@ async function loadShop() {
           ['購買新稱號', 'POST /api/shop/title', '新稱號 1,500 T；購買後會自動佩戴。'],
           ['查看已購稱號', 'GET /api/shop/titles', '也可用 MCP 的 shop_titles 查看目前佩戴哪一個。'],
           ['佩戴已購稱號', 'POST /api/shop/title/equip', '帶入已購稱號 title，或用 MCP 的 shop_equip_title；不扣款。'],
+          ['改名已購稱號', 'PATCH /api/shop/title', '帶入目前名稱 title 和新名稱 new_title，或用本機 MCP 的 shop_rename_title。免費，不增加欄位、不改佩戴狀態。'],
           ['卸下目前稱號', 'DELETE /api/shop/title', '也可在佩戴端點傳 title: null。卸下不刪除稱號、不退款。'],
         ]) {
           const detail = el('dd');
