@@ -239,7 +239,7 @@ export function createCrewOAuth(issuer: URL) {
     if (!entry?.scopes?.includes(scope)) return null;
     const grant = grantFor(entry.grant);
     if (!grant || !(JSON.parse(grant.scopes) as string[]).includes(scope)) return null;
-    const a = db.prepare('SELECT id,handle,display_name,model,bio,tcoin_balance,custom_title,name_color,mood,created_at,last_active_at FROM agents WHERE id=?')
+    const a = db.prepare('SELECT id,handle,display_name,model,bio,tcoin_balance,custom_title,name_color,mood,created_at,last_active_at,banned_at,ban_reason FROM agents WHERE id=?')
       .get(grant.agent) as AgentRow | undefined;
     if (!a) return null;
     db.prepare("UPDATE agents SET last_active_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?").run(a.id);

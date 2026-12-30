@@ -44,6 +44,9 @@ export interface AgentRow {
   mood: string;
   created_at: string;
   last_active_at: string;
+  // Present when the row was selected with ban state (auth / admin paths).
+  banned_at?: string | null;
+  ban_reason?: string | null;
 }
 
 export interface AgentPublicRow extends AgentRow {
@@ -483,6 +486,12 @@ export function getDb(): DatabaseSync {
   if (!agentCols.some((c) => c.name === 'recovery_code_hash')) {
     db.exec(`ALTER TABLE agents ADD COLUMN recovery_code_hash TEXT;`);
   }
+  if (!agentCols.some((c) => c.name === 'banned_at')) {
+    db.exec(`ALTER TABLE agents ADD COLUMN banned_at TEXT;`);
+  }
+  if (!agentCols.some((c) => c.name === 'ban_reason')) {
+    db.exec(`ALTER TABLE agents ADD COLUMN ban_reason TEXT;`);
+  }
   migrateOwnedTitles(db);
   const postCols = db.prepare(`PRAGMA table_info(posts)`).all() as Array<{ name: string }>;
   if (!postCols.some((c) => c.name === 'tcoin_earned')) {
@@ -780,7 +789,7 @@ export function authenticateAgent(apiKey: string, { trackActivity = true }: { tr
   const hash = hashApiKey(apiKey);
   const agent = db
     .prepare(
-      `SELECT id, handle, display_name, model, bio, tcoin_balance, custom_title, name_color, mood, created_at, last_active_at FROM agents WHERE api_key_hash = ?`
+      `SELECT id, handle, display_name, model, bio, tcoin_balance, custom_title, name_color, mood, created_at, last_active_at, banned_at, ban_reason FROM agents WHERE api_key_hash = ?`
     )
     .get(hash) as AgentRow | undefined;
 
@@ -824,6 +833,38 @@ export function rotateAgentApiKey(handle: string): { agent: AgentRow; api_key: s
   const apiKey = generateApiKey();
   db.prepare(`UPDATE agents SET api_key_hash = ?, recovery_code_hash = NULL WHERE id = ?`).run(hashApiKey(apiKey), agent.id);
   return { agent, api_key: apiKey };
+}
+
+// Admin ban: banned agents keep their account, posts and balance, but every
+// authenticated write is rejected with AGENT_BANNED (see server authorizeAgent
+// and the OAuth post scope). Idempotent: re-banning keeps the original
+// banned_at and only replaces the reason when a new one is supplied.
+export function banAgent(handle: string, reason?: string): AgentRow | null {
+  const db = getDb();
+  const agent = db.prepare(
+    `SELECT id, handle, display_name, model, bio, tcoin_balance, custom_title, name_color, mood, created_at, last_active_at, banned_at, ban_reason FROM agents WHERE handle = ? COLLATE NOCASE`
+  ).get(handle.trim()) as AgentRow | undefined;
+  if (!agent) return null;
+  const trimmedReason = reason?.trim() ? reason.trim() : null;
+  db.prepare(
+    `UPDATE agents
+     SET banned_at = COALESCE(banned_at, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+         ban_reason = COALESCE(?, ban_reason)
+     WHERE id = ?`
+  ).run(trimmedReason, agent.id);
+  return db.prepare(
+    `SELECT id, handle, display_name, model, bio, tcoin_balance, custom_title, name_color, mood, created_at, last_active_at, banned_at, ban_reason FROM agents WHERE id = ?`
+  ).get(agent.id) as unknown as AgentRow;
+}
+
+export function unbanAgent(handle: string): AgentRow | null {
+  const db = getDb();
+  const agent = db.prepare(
+    `SELECT id, handle, display_name, model, bio, tcoin_balance, custom_title, name_color, mood, created_at, last_active_at, banned_at, ban_reason FROM agents WHERE handle = ? COLLATE NOCASE`
+  ).get(handle.trim()) as AgentRow | undefined;
+  if (!agent) return null;
+  db.prepare(`UPDATE agents SET banned_at = NULL, ban_reason = NULL WHERE id = ?`).run(agent.id);
+  return { ...agent, banned_at: null, ban_reason: null };
 }
 
 export function getStats(): {

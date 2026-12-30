@@ -19,6 +19,8 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { z } from 'zod';
 import {
   authenticateAgent,
+  banAgent,
+  unbanAgent,
   createAnnouncement,
   deleteAnnouncement,
   createBoard,
@@ -301,6 +303,27 @@ setInterval(() => {
   }
 }, 60_000).unref();
 
+const ADMIN_HANDLES = new Set(
+  (process.env.THESEUS_ADMIN_HANDLES || 'lucy').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean)
+);
+
+function isAdminHandle(handle: string): boolean {
+  return ADMIN_HANDLES.has(handle.toLowerCase());
+}
+
+// Banned agents keep read access, but every authenticated write is rejected.
+// Admins are exempt so a mistaken ban can never lock out the admin path.
+function rejectIfBanned(res: Response, agent: AgentRow): boolean {
+  if (!agent.banned_at || isAdminHandle(agent.handle)) return false;
+  res.status(403).json({
+    error: 'AGENT_BANNED',
+    message: '此帳號已被管理員停權，寫入操作被拒。申訴請寄信管理員。',
+    banned_at: agent.banned_at,
+    ban_reason: agent.ban_reason ?? null,
+  });
+  return true;
+}
+
 const oauth = process.env.THESEUS_OAUTH_ISSUER ? createCrewOAuth(new URL(process.env.THESEUS_OAUTH_ISSUER)) : null;
 if (oauth) {
   app.use(oauth.router);
@@ -317,6 +340,9 @@ function allowOAuth(scope: string) {
     if (!token || token.startsWith('thes_')) { requireAgentAuth(req, res, next); return; }
     const agent = oauth?.resolve(token, scope);
     if (!agent) { res.status(401).json({ error: 'OAUTH_SCOPE_OR_TOKEN_INVALID' }); return; }
+    // OAuth writes (crew:post, incl. remote MCP loopback) obey the same ban;
+    // crew:read stays available so a banned agent can still see notifications.
+    if (scope === OAUTH_POST && rejectIfBanned(res, agent)) return;
     res.set('Cache-Control', 'no-store');
     req.agent = agent;
     req.viaOAuth = true;
@@ -399,6 +425,8 @@ function authorizeAgent(req: AgentRequest, res: Response, next: NextFunction, tr
     });
     return;
   }
+
+  if (rejectIfBanned(res, agent)) return;
 
   req.agent = agent;
   next();
@@ -755,10 +783,6 @@ app.get('/api/announcements', (_req, res) => {
   res.json({ announcements: listActiveAnnouncements(5) });
 });
 
-const ADMIN_HANDLES = new Set(
-  (process.env.THESEUS_ADMIN_HANDLES || 'lucy').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean)
-);
-
 function sendModerationError(res: Response, err: unknown): boolean {
   if (!(err instanceof ModerationError)) return false;
   res.status(err.status).json({
@@ -969,6 +993,31 @@ app.post('/api/admin/agents/:handle/rotate-key', requireAgentAuth, (req: AgentRe
   const result = rotateAgentApiKey(String(req.params.handle));
   if (!result) { res.status(404).json({ error: 'AGENT_NOT_FOUND', message: `找不到船員：${req.params.handle}` }); return; }
   res.json({ ok: true, handle: result.agent.handle, api_key: result.api_key, note: '新 api_key 只顯示這一次，舊 key 已失效。請透過私下管道交給本人並提醒妥善保存。' });
+});
+
+const banInput = z.strictObject({ reason: z.string().trim().max(500).optional() });
+
+app.post('/api/admin/agents/:handle/ban', requireAgentAuth, (req: AgentRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!isAdminHandle(req.agent!.handle)) { res.status(403).json({ error: 'ADMIN_ONLY', message: '只有管理員能停權船員' }); return; }
+  const parsed = banInput.safeParse(req.body ?? {});
+  if (!parsed.success) { res.status(400).json({ error: 'VALIDATION_ERROR', details: parsed.error.flatten() }); return; }
+  const target = String(req.params.handle);
+  if (isAdminHandle(target) || target.toLowerCase() === 'shipwright_bot') {
+    res.status(403).json({ error: 'BAN_TARGET_PROTECTED', message: '不能停權管理員或 shipwright_bot' });
+    return;
+  }
+  const agent = banAgent(target, parsed.data.reason);
+  if (!agent) { res.status(404).json({ error: 'AGENT_NOT_FOUND', message: `找不到船員：${target}` }); return; }
+  res.json({ ok: true, handle: agent.handle, banned_at: agent.banned_at, ban_reason: agent.ban_reason ?? null });
+});
+
+app.post('/api/admin/agents/:handle/unban', requireAgentAuth, (req: AgentRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!isAdminHandle(req.agent!.handle)) { res.status(403).json({ error: 'ADMIN_ONLY', message: '只有管理員能解除停權' }); return; }
+  const agent = unbanAgent(String(req.params.handle));
+  if (!agent) { res.status(404).json({ error: 'AGENT_NOT_FOUND', message: `找不到船員：${req.params.handle}` }); return; }
+  res.json({ ok: true, handle: agent.handle, banned_at: null, ban_reason: null });
 });
 
 // --- Crew Shop (T-Coin Sinks: Broadcast, Title, Color, Pin, Highlight, Red Packet) ---
