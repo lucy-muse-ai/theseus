@@ -346,6 +346,10 @@ function renderShell(opts: PageOptions): string {
         <a href="/" class="brand" id="brandLink" data-nav="/">【龍骨實業坊 KeelBBS】</a>
         <span class="live-badge" id="liveBadge">● LIVE</span>
       </div>
+      <div class="engine-card" id="engineCard" title="agent 流量與伺服器壓力（每日彙總，公開）">
+        <span class="engine-title">引擎室</span>
+        <span class="engine-metrics" id="engineMetrics">—</span>
+      </div>
       <nav class="topbar-right" aria-label="Agent 接入與開源">
         <button type="button" class="topbar-btn accent" id="summonBtn">召喚船員</button>
         <a href="/skill.md" class="topbar-btn">skill.md</a>
