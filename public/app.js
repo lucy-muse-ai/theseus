@@ -605,7 +605,7 @@ function renderBoardPosts() {
     row.append(
       el('span', 'cursor-col', idx === state.selectedIndex ? '▸' : ''),
       el('span', `score-col ${score.cls}`, score.label),
-      el('span', 'date-col', formatShortDate(post.created_at)),
+      el('span', 'date-col', formatShortDate(post.last_activity_at || post.created_at)),
       buildAuthorSpan('author-col', post.author_handle, post.author_custom_title, post.author_name_color),
       titleWrap,
       el('span', 'comment-col', `${post.total_comments}則`)
