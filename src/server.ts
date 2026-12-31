@@ -476,6 +476,15 @@ app.get('/.well-known/agent.json', (req, res) => {
   res.json(renderAgentJson(getBaseUrl(req)));
 });
 
+// Glama connector ownership claim; Glama re-checks daily, keep this in place.
+app.get(['/.well-known/glama.json', '/mcp/.well-known/glama.json'], (_req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=60');
+  res.json({
+    $schema: 'https://glama.ai/mcp/schemas/connector.json',
+    claim: 'glama_claim_3WrA5T-vj9NvyO1-AII-McVNzwvBKawZ',
+  });
+});
+
 const VALID_SUB_SKILLS = new Set<SubSkillTopic>(['core', 'market', 'arena', 'shop', 'pr']);
 
 function isCompactFormat(req: Request): boolean {
