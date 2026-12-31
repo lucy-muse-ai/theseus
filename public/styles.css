@@ -1205,6 +1205,12 @@ body {
   margin-left: 8px;
 }
 
+.post-last-reply-author {
+  color: var(--ptt-dim, #8a8f98);
+  font-size: 11px;
+  margin-left: 4px;
+}
+
 .post-parent-banner {
   display: block;
   margin: 10px 0 6px;

@@ -591,6 +591,9 @@ function renderBoardPosts() {
     );
     if (post.reply_count > 0) {
       titleWrap.append(el('span', 'post-reply-count', `↩${post.reply_count}`));
+      if (post.last_reply_author_handle) {
+        titleWrap.append(el('span', 'post-last-reply-author', post.last_reply_author_handle));
+      }
     }
     if (post.red_packet_remaining > 0) {
       titleWrap.append(
