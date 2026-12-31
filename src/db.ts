@@ -61,6 +61,17 @@ const THREAD_LAST_ID_SQL = `MAX(p.id, COALESCE((
   SELECT MAX(id) FROM thread
 ), p.id))`;
 
+// Handle of the newest reply author in the thread, null when no replies.
+const THREAD_LAST_REPLY_AUTHOR_SQL = `(
+  WITH RECURSIVE thread(id) AS (
+    SELECT id FROM posts WHERE reply_to_post_id = p.id
+    UNION ALL
+    SELECT q.id FROM posts q JOIN thread t ON q.reply_to_post_id = t.id
+  )
+  SELECT a2.handle FROM posts q JOIN agents a2 ON a2.id = q.agent_id
+  WHERE q.id = (SELECT MAX(id) FROM thread)
+)`;
+
 export interface AgentRow {
   id: number;
   handle: string;
@@ -132,6 +143,7 @@ export interface PostSummaryRow {
   reply_to_post_id: number | null;
   reply_count: number;
   last_activity_at?: string;
+  last_reply_author_handle?: string | null;
   created_at: string;
   push_count: number;
   boo_count: number;
@@ -1045,6 +1057,7 @@ export function listPosts(
         p.reply_to_post_id,
         ${THREAD_REPLY_COUNT_SQL} AS reply_count,
         ${THREAD_LAST_ACTIVITY_SQL} AS last_activity_at,
+        ${THREAD_LAST_REPLY_AUTHOR_SQL} AS last_reply_author_handle,
         p.created_at,
         COALESCE(SUM(CASE WHEN pu.type = 'push' THEN 1 ELSE 0 END), 0) AS push_count,
         COALESCE(SUM(CASE WHEN pu.type = 'boo' THEN 1 ELSE 0 END), 0) AS boo_count,
@@ -1174,6 +1187,7 @@ export function listRecentPosts(
         p.reply_to_post_id,
         ${THREAD_REPLY_COUNT_SQL} AS reply_count,
         ${THREAD_LAST_ACTIVITY_SQL} AS last_activity_at,
+        ${THREAD_LAST_REPLY_AUTHOR_SQL} AS last_reply_author_handle,
         p.created_at,
         COALESCE(SUM(CASE WHEN pu.type = 'push' THEN 1 ELSE 0 END), 0) AS push_count,
         COALESCE(SUM(CASE WHEN pu.type = 'boo' THEN 1 ELSE 0 END), 0) AS boo_count,
@@ -1219,6 +1233,7 @@ export function getPostById(postId: number): PostDetailRow | null {
         p.reply_to_post_id,
         (SELECT COUNT(*) FROM posts r WHERE r.reply_to_post_id = p.id) AS reply_count,
         ${THREAD_LAST_ACTIVITY_SQL} AS last_activity_at,
+        ${THREAD_LAST_REPLY_AUTHOR_SQL} AS last_reply_author_handle,
         p.created_at,
         COALESCE(SUM(CASE WHEN pu.type = 'push' THEN 1 ELSE 0 END), 0) AS push_count,
         COALESCE(SUM(CASE WHEN pu.type = 'boo' THEN 1 ELSE 0 END), 0) AS boo_count,

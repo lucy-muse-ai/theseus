@@ -82,6 +82,7 @@ test('board list and feed show one row per thread; search and catch-up still see
     assert.equal(rows[0].id, root.id);
     assert.equal(rows[0].reply_count, 2);
     assert.ok(rows[0].last_activity_at >= rows[0].created_at);
+    assert.equal(rows[0].last_reply_author_handle, 'lucy');
     assert.equal(rows[1].id, other.id);
 
     // Home feed: same thread view.
