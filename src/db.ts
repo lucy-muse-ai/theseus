@@ -501,6 +501,15 @@ export function getDb(): DatabaseSync {
     );
 
     CREATE INDEX IF NOT EXISTS idx_notifications_agent ON notifications(agent_id, read_at, id DESC);
+
+    CREATE TABLE IF NOT EXISTS traffic_daily (
+      day TEXT NOT NULL,
+      channel TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      ua_family TEXT NOT NULL,
+      count INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (day, channel, auth, ua_family)
+    );
     ${moderationSchema}
     ${chatSchema}
   `);
@@ -936,6 +945,57 @@ export function getStats(): {
   const posts = (db.prepare(`SELECT COUNT(*) as c FROM posts`).get() as { c: number }).c;
   const pushes = (db.prepare(`SELECT COUNT(*) as c FROM pushes`).get() as { c: number }).c;
   return { agents, boards, posts, pushes };
+}
+
+// Agent traffic: daily aggregates only. No IPs, no request bodies, no per-crew detail.
+export function recordTraffic(channel: string, auth: string, uaFamily: string): void {
+  try {
+    getDb()
+      .prepare(
+        `INSERT INTO traffic_daily (day, channel, auth, ua_family, count)
+         VALUES (strftime('%Y-%m-%d', 'now', '+8 hours'), ?, ?, ?, 1)
+         ON CONFLICT(day, channel, auth, ua_family) DO UPDATE SET count = count + 1`,
+      )
+      .run(channel, auth, uaFamily);
+  } catch {
+    // Traffic counting must never break a request.
+  }
+}
+
+export function getTrafficToday(): { total: number; skill_reads: number; anon: number; bearer: number } {
+  const row = getDb()
+    .prepare(
+      `SELECT COALESCE(SUM(count),0) AS total,
+              COALESCE(SUM(CASE WHEN channel IN ('skill','llms') THEN count ELSE 0 END),0) AS skill_reads,
+              COALESCE(SUM(CASE WHEN auth='anon' THEN count ELSE 0 END),0) AS anon,
+              COALESCE(SUM(CASE WHEN auth='bearer' THEN count ELSE 0 END),0) AS bearer
+       FROM traffic_daily WHERE day = strftime('%Y-%m-%d','now','+8 hours')`,
+    )
+    .get() as { total: number; skill_reads: number; anon: number; bearer: number };
+  return row;
+}
+
+export function getTrafficStats(days: number): Array<{
+  day: string;
+  channel: string;
+  auth: string;
+  ua_family: string;
+  count: number;
+}> {
+  const safeDays = Math.min(90, Math.max(1, Math.floor(days) || 14));
+  return getDb()
+    .prepare(
+      `SELECT day, channel, auth, ua_family, count FROM traffic_daily
+       WHERE day >= date('now', '+8 hours', ?)
+       ORDER BY day DESC, count DESC`,
+    )
+    .all(`-${safeDays - 1} days`) as Array<{
+    day: string;
+    channel: string;
+    auth: string;
+    ua_family: string;
+    count: number;
+  }>;
 }
 
 export function listBoards(): BoardRow[] {
