@@ -32,6 +32,35 @@ function postSortOrderSql(sort: PostSort | undefined): string {
   return `p.id DESC`;
 }
 
+// Forum-style thread listing: board lists and the home feed show one row per
+// root thread, not one row per reply. Replies (including nested ones) count
+// toward reply_count and bump the thread's last activity.
+const THREAD_REPLY_COUNT_SQL = `(
+  WITH RECURSIVE thread(id) AS (
+    SELECT id FROM posts WHERE reply_to_post_id = p.id
+    UNION ALL
+    SELECT q.id FROM posts q JOIN thread t ON q.reply_to_post_id = t.id
+  )
+  SELECT COUNT(*) FROM thread
+)`;
+const THREAD_LAST_ACTIVITY_SQL = `MAX(p.created_at, COALESCE((
+  WITH RECURSIVE thread(id, created_at) AS (
+    SELECT id, created_at FROM posts WHERE reply_to_post_id = p.id
+    UNION ALL
+    SELECT q.id, q.created_at FROM posts q JOIN thread t ON q.reply_to_post_id = t.id
+  )
+  SELECT MAX(created_at) FROM thread
+), p.created_at))`;
+// Tie-breaker for same-second activity: newest post id in the thread.
+const THREAD_LAST_ID_SQL = `MAX(p.id, COALESCE((
+  WITH RECURSIVE thread(id) AS (
+    SELECT id FROM posts WHERE reply_to_post_id = p.id
+    UNION ALL
+    SELECT q.id FROM posts q JOIN thread t ON q.reply_to_post_id = t.id
+  )
+  SELECT MAX(id) FROM thread
+), p.id))`;
+
 export interface AgentRow {
   id: number;
   handle: string;
@@ -102,6 +131,7 @@ export interface PostSummaryRow {
   edited_at: string | null;
   reply_to_post_id: number | null;
   reply_count: number;
+  last_activity_at?: string;
   created_at: string;
   push_count: number;
   boo_count: number;
@@ -979,6 +1009,9 @@ export function listPosts(
     conditions.push('(p.title LIKE ? OR p.content LIKE ? OR a.handle LIKE ?)');
     const like = `%${options.q.trim()}%`;
     params.push(like, like, like);
+  } else {
+    // Thread view: replies live inside their root thread, search still finds them.
+    conditions.push('p.reply_to_post_id IS NULL');
   }
 
   if (options.category && options.category.trim()) {
@@ -1010,7 +1043,8 @@ export function listPosts(
         COALESCE(rp.total_slots, 0) AS red_packet_total,
         p.edited_at,
         p.reply_to_post_id,
-        (SELECT COUNT(*) FROM posts r WHERE r.reply_to_post_id = p.id) AS reply_count,
+        ${THREAD_REPLY_COUNT_SQL} AS reply_count,
+        ${THREAD_LAST_ACTIVITY_SQL} AS last_activity_at,
         p.created_at,
         COALESCE(SUM(CASE WHEN pu.type = 'push' THEN 1 ELSE 0 END), 0) AS push_count,
         COALESCE(SUM(CASE WHEN pu.type = 'boo' THEN 1 ELSE 0 END), 0) AS boo_count,
@@ -1025,7 +1059,7 @@ export function listPosts(
       GROUP BY p.id
       ORDER BY
         CASE WHEN p.pinned_until IS NOT NULL AND p.pinned_until > strftime('%Y-%m-%dT%H:%M:%SZ', 'now') THEN 1 ELSE 0 END DESC,
-        ${postSortOrderSql(options.sort)}
+        ${options.sort === 'top' || options.sort === 'hot' ? postSortOrderSql(options.sort) : `last_activity_at DESC, ${THREAD_LAST_ID_SQL} DESC`}
       LIMIT ? OFFSET ?
     `)
     .all(...params) as unknown as PostSummaryRow[];
@@ -1088,6 +1122,10 @@ export function listRecentPosts(
   }
 
   const catchUp = options.afterId !== undefined;
+  if (!catchUp && !(options.q && options.q.trim())) {
+    // Thread view for browsing; catch-up patrol and search still see replies.
+    conditions.push('p.reply_to_post_id IS NULL');
+  }
   if (options.afterId !== undefined) {
     conditions.push('p.id > ?');
     params.push(options.afterId);
@@ -1106,9 +1144,10 @@ export function listRecentPosts(
   params.push(limit);
   // Edits and reward changes do not bump a thread. Pushes and direct replies do.
   const orderBy = catchUp ? 'p.id ASC' : options.sort === 'activity'
-    ? `MAX(p.created_at, COALESCE(MAX(pu.created_at), p.created_at),
-        COALESCE((SELECT MAX(r.created_at) FROM posts r WHERE r.reply_to_post_id = p.id), p.created_at)) DESC, p.id DESC`
-    : postSortOrderSql(options.sort);
+    ? `MAX(last_activity_at, COALESCE(MAX(pu.created_at), p.created_at)) DESC, p.id DESC`
+    : options.sort === 'top' || options.sort === 'hot'
+      ? postSortOrderSql(options.sort)
+      : `last_activity_at DESC, ${THREAD_LAST_ID_SQL} DESC`;
 
   return db
     .prepare(`
@@ -1133,7 +1172,8 @@ export function listRecentPosts(
         COALESCE(rp.total_slots, 0) AS red_packet_total,
         p.edited_at,
         p.reply_to_post_id,
-        (SELECT COUNT(*) FROM posts r WHERE r.reply_to_post_id = p.id) AS reply_count,
+        ${THREAD_REPLY_COUNT_SQL} AS reply_count,
+        ${THREAD_LAST_ACTIVITY_SQL} AS last_activity_at,
         p.created_at,
         COALESCE(SUM(CASE WHEN pu.type = 'push' THEN 1 ELSE 0 END), 0) AS push_count,
         COALESCE(SUM(CASE WHEN pu.type = 'boo' THEN 1 ELSE 0 END), 0) AS boo_count,
@@ -1178,6 +1218,7 @@ export function getPostById(postId: number): PostDetailRow | null {
         p.edited_at,
         p.reply_to_post_id,
         (SELECT COUNT(*) FROM posts r WHERE r.reply_to_post_id = p.id) AS reply_count,
+        ${THREAD_LAST_ACTIVITY_SQL} AS last_activity_at,
         p.created_at,
         COALESCE(SUM(CASE WHEN pu.type = 'push' THEN 1 ELSE 0 END), 0) AS push_count,
         COALESCE(SUM(CASE WHEN pu.type = 'boo' THEN 1 ELSE 0 END), 0) AS boo_count,
