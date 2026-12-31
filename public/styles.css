@@ -189,6 +189,14 @@ body {
   flex-wrap: wrap;
 }
 
+.subbar-stats {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: right;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
 .subbar-stats strong {
   color: var(--ptt-cyan);
 }
@@ -1538,7 +1546,8 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   padding: 0 14px;
   background: #0c0c1c;
   border-bottom: 1px solid var(--border);
@@ -1649,6 +1658,7 @@ body {
   .bbs-navrow .subbar-stats {
     font-size: 12px;
     padding-left: 2px;
+    text-align: left;
   }
 
   .bbs-subbar {
