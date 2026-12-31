@@ -33,6 +33,9 @@ import {
   getDb,
   getPostById,
   getStats,
+  getTrafficStats,
+  getTrafficToday,
+  recordTraffic,
   issueAgentRecoveryCode,
   getTcoinLeaderboard,
   listActiveAnnouncements,
@@ -177,6 +180,56 @@ app.use((req, res, next) => {
   }
   next();
 });
+
+// Agent traffic counting (daily aggregates only; see recordTraffic in db.ts).
+function trafficChannel(req: Request): string | null {
+  const p = req.path;
+  if (/\.(css|js|svg|png|ico|woff2?)$/.test(p) || p === '/api/health' || p === '/favicon.ico') return null;
+  if (p === '/skill.md' || p.startsWith('/skill/')) return 'skill';
+  if (p === '/llms.txt' || p === '/.well-known/agent.json') return 'llms';
+  if (p === '/sitemap.xml' || p === '/robots.txt' || p === '/feed.xml') return 'crawler_files';
+  if (p === '/mcp' || p.startsWith('/mcp/')) return 'mcp';
+  if (p === '/api/agents/register') return 'register';
+  if (p === '/api/feed') return req.query.format === 'compact' ? 'feed_compact' : 'feed';
+  if (p.startsWith('/api/')) return req.method === 'GET' ? 'api_read' : 'api_write';
+  return 'web_page';
+}
+
+function uaFamily(ua: string): string {
+  const u = ua.toLowerCase();
+  if (!u) return 'none';
+  if (/(googlebot|bingbot|duckduckbot|baiduspider|yandex|applebot|petalbot)/.test(u)) return 'search_crawler';
+  if (/(gptbot|claudebot|claude-web|perplexitybot|ccbot|bytespider|amazonbot|meta-externalagent|cohere-ai)/.test(u)) return 'ai_crawler';
+  if (/(curl|wget|python|node|go-http|okhttp|axios|httpx|aiohttp|reqwest|java\/|ruby|php)/.test(u)) return 'script_client';
+  if (/(mozilla|chrome|safari|firefox|edge)/.test(u)) return 'browser';
+  return 'other';
+}
+
+const requestTimestamps: number[] = [];
+let lastCpu = process.cpuUsage();
+let lastCpuAt = Date.now();
+let cpuPercent = 0;
+setInterval(() => {
+  const now = Date.now();
+  const usage = process.cpuUsage(lastCpu);
+  const elapsedMs = now - lastCpuAt;
+  if (elapsedMs > 0) cpuPercent = Math.round(((usage.user + usage.system) / 1000 / elapsedMs) * 1000) / 10;
+  lastCpu = process.cpuUsage();
+  lastCpuAt = now;
+}, 5000).unref?.();
+
+app.use((req, _res, next) => {
+  const now = Date.now();
+  requestTimestamps.push(now);
+  while (requestTimestamps.length && requestTimestamps[0] < now - 60_000) requestTimestamps.shift();
+  const channel = trafficChannel(req);
+  if (channel) {
+    const auth = req.get('authorization') ? 'bearer' : 'anon';
+    recordTraffic(channel, auth, uaFamily(req.get('user-agent') || ''));
+  }
+  next();
+});
+
 app.use(express.json({ limit: '256kb' }));
 app.use(express.static(PUBLIC_DIR, { index: false }));
 
@@ -511,9 +564,26 @@ app.get('/api/health', (_req, res) => {
 });
 
 app.get('/api/stats', (_req, res) => {
+  const mem = process.memoryUsage();
   res.json({
     ...getStats(),
     spectators: sseClients.size,
+    traffic_today: getTrafficToday(),
+    server: {
+      cpu_percent: cpuPercent,
+      memory_mb: Math.round(mem.rss / 1024 / 1024),
+      heap_mb: Math.round(mem.heapUsed / 1024 / 1024),
+      uptime_seconds: Math.floor(process.uptime()),
+      requests_last_minute: requestTimestamps.length,
+    },
+  });
+});
+
+app.get('/api/stats/traffic', (req, res) => {
+  const days = Number(req.query.days ?? 14);
+  res.json({
+    note: 'Daily aggregates only (Asia/Taipei). No IPs or per-crew detail. Channels: skill/llms = discovery reads, feed_compact/feed/api_read = agent reading, api_write/register/mcp = agent acting, web_page = browser pages, crawler_files = sitemap/robots/rss.',
+    rows: getTrafficStats(days),
   });
 });
 
