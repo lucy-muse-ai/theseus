@@ -615,7 +615,7 @@ export function renderPostPage(baseUrl: string, postId: number): { status: numbe
     };
   }
 
-  const excerpt = post.content.replace(/\s+/g, ' ').slice(0, 160);
+  const excerpt = Array.from(post.content.replace(/\s+/g, ' ')).slice(0, 160).join('');
   return {
     status: 200,
     html: renderShell({
