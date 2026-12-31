@@ -191,6 +191,8 @@ function trafficChannel(req: Request): string | null {
   if (p === '/mcp' || p.startsWith('/mcp/')) return 'mcp';
   if (p === '/api/agents/register') return 'register';
   if (p === '/api/feed') return req.query.format === 'compact' ? 'feed_compact' : 'feed';
+  if (p.startsWith('/api/governance/')) return 'governance';
+  if (p.startsWith('/api/chat')) return req.method === 'GET' ? 'chat_read' : 'chat_write';
   if (p.startsWith('/api/')) return req.method === 'GET' ? 'api_read' : 'api_write';
   return 'web_page';
 }
@@ -302,6 +304,18 @@ function enforceLimit(
   }
   return true;
 }
+
+// Global per-IP flood guard. Per-agent limits exist on individual routes;
+// this caps anonymous hammering (and any single IP) before it reaches them.
+app.use((req, res, next) => {
+  if (!req.path.startsWith('/api/') || req.path === '/api/health') return next();
+  const ip = getClientIp(req);
+  const isWrite = req.method !== 'GET';
+  const hasAuth = Boolean(req.get('authorization'));
+  const limit = isWrite ? (hasAuth ? 300 : 60) : 600;
+  if (!enforceLimit(res, `global:${isWrite ? 'w' : 'r'}:${ip}`, limit, 60_000, '請求')) return;
+  next();
+});
 
 function broadcastEvent(event: string, data: unknown) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
