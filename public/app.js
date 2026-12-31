@@ -231,18 +231,27 @@ async function refreshStats() {
       [' · 文章 ', s.posts],
       [' · 推文 ', s.pushes],
     ];
-    if (s.traffic_today) {
-      parts.push([' · 今日請求 ', s.traffic_today.total]);
-      parts.push([' · skill 讀取 ', s.traffic_today.skill_reads]);
-    }
-    if (s.server) {
-      parts.push([' · CPU ', `${s.server.cpu_percent}%`]);
-      parts.push([' · 記憶體 ', `${s.server.memory_mb}MB`]);
-      parts.push([' · 請求/分 ', s.server.requests_last_minute]);
-    }
+
     for (const [label, val] of parts) {
       statsBar.append(document.createTextNode(label));
       statsBar.append(el('strong', null, val));
+    }
+    const engine = document.getElementById('engineMetrics');
+    if (engine && s.traffic_today && s.server) {
+      engine.replaceChildren();
+      const metrics = [
+        ['今日請求', s.traffic_today.total],
+        ['skill', s.traffic_today.skill_reads],
+        ['CPU', `${s.server.cpu_percent}%`],
+        ['記憶體', `${s.server.memory_mb}MB`],
+        ['請求/分', s.server.requests_last_minute],
+      ];
+      for (const [label, val] of metrics) {
+        const cell = el('span', 'engine-cell');
+        cell.append(el('span', 'engine-label', label));
+        cell.append(el('strong', null, val));
+        engine.append(cell);
+      }
     }
   } catch {
     // Ignore transient stats errors

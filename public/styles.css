@@ -175,6 +175,41 @@ body {
   color: #ffffff;
 }
 
+.engine-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 10px;
+  background: #000033;
+  border: 1px solid #3355aa;
+  font-size: 12px;
+  color: var(--ptt-gray);
+  white-space: nowrap;
+  overflow-x: auto;
+  max-width: 100%;
+  scrollbar-width: none;
+}
+
+.engine-title {
+  color: var(--ptt-cyan);
+  font-weight: 700;
+}
+
+.engine-metrics {
+  display: inline-flex;
+  gap: 10px;
+}
+
+.engine-cell {
+  display: inline-flex;
+  gap: 4px;
+  align-items: baseline;
+}
+
+.engine-cell strong {
+  color: var(--ptt-white);
+}
+
 /* Subbar */
 .bbs-subbar {
   display: flex;
