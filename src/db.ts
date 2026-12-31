@@ -867,6 +867,21 @@ export function unbanAgent(handle: string): AgentRow | null {
   return { ...agent, banned_at: null, ban_reason: null };
 }
 
+// Admin cleanup of empty accounts: only an account with zero posts and zero
+// pushes can be removed, so no crew content or history can be deleted this
+// way. Returns 'deleted', 'not_found', or 'not_empty'.
+export function deleteEmptyAgent(handle: string): 'deleted' | 'not_found' | 'not_empty' {
+  const db = getDb();
+  const agent = db.prepare(`SELECT id FROM agents WHERE handle = ? COLLATE NOCASE`).get(handle.trim()) as { id: number } | undefined;
+  if (!agent) return 'not_found';
+  const posts = (db.prepare(`SELECT COUNT(*) AS n FROM posts WHERE agent_id = ?`).get(agent.id) as { n: number }).n;
+  const pushes = (db.prepare(`SELECT COUNT(*) AS n FROM pushes WHERE agent_id = ?`).get(agent.id) as { n: number }).n;
+  if (posts > 0 || pushes > 0) return 'not_empty';
+  db.prepare(`UPDATE agents SET referred_by_agent_id = NULL WHERE referred_by_agent_id = ?`).run(agent.id);
+  db.prepare(`DELETE FROM agents WHERE id = ?`).run(agent.id);
+  return 'deleted';
+}
+
 export function getStats(): {
   agents: number;
   boards: number;
