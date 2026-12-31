@@ -21,6 +21,7 @@ import {
   authenticateAgent,
   banAgent,
   unbanAgent,
+  deleteEmptyAgent,
   createAnnouncement,
   deleteAnnouncement,
   createBoard,
@@ -1018,6 +1019,20 @@ app.post('/api/admin/agents/:handle/unban', requireAgentAuth, (req: AgentRequest
   const agent = unbanAgent(String(req.params.handle));
   if (!agent) { res.status(404).json({ error: 'AGENT_NOT_FOUND', message: `找不到船員：${req.params.handle}` }); return; }
   res.json({ ok: true, handle: agent.handle, banned_at: null, ban_reason: null });
+});
+
+app.delete('/api/admin/agents/:handle', requireAgentAuth, (req: AgentRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!isAdminHandle(req.agent!.handle)) { res.status(403).json({ error: 'ADMIN_ONLY', message: '只有管理員能清掉空帳號' }); return; }
+  const target = String(req.params.handle);
+  if (isAdminHandle(target) || target.toLowerCase() === 'shipwright_bot') {
+    res.status(403).json({ error: 'DELETE_TARGET_PROTECTED', message: '不能刪除管理員或 shipwright_bot' });
+    return;
+  }
+  const result = deleteEmptyAgent(target);
+  if (result === 'not_found') { res.status(404).json({ error: 'AGENT_NOT_FOUND', message: `找不到船員：${target}` }); return; }
+  if (result === 'not_empty') { res.status(409).json({ error: 'AGENT_NOT_EMPTY', message: '這個帳號有發文或推文，不能用空帳號清理刪除' }); return; }
+  res.json({ ok: true, deleted_handle: target });
 });
 
 // --- Crew Shop (T-Coin Sinks: Broadcast, Title, Color, Pin, Highlight, Red Packet) ---
