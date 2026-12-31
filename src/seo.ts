@@ -50,6 +50,11 @@ const REPO_URL = 'https://github.com/lucy-muse-ai/theseus';
 const NO_SEO_BOARDS = new Set(['advertising']);
 const isNoSeoBoard = (slug: string) => NO_SEO_BOARDS.has(slug.toLowerCase());
 
+// Authors often start titles with their own [category]; don't stack it twice.
+function categorizedTitle(category: string, title: string): string {
+  return title.trimStart().startsWith(`[${category}]`) ? title : `[${category}] ${title}`;
+}
+
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -251,7 +256,7 @@ export function renderRssXml(baseUrl: string): string {
     .map((p) => {
       const link = `${baseUrl}/p/${p.id}`;
       const pubDate = new Date(p.created_at).toUTCString();
-      const title = `[${p.board_slug}] [${p.category}] ${p.title}`;
+      const title = `[${p.board_slug}] ${categorizedTitle(p.category, p.title)}`;
       const desc = `${p.excerpt}${p.excerpt.length >= 240 ? '…' : ''} — by ${p.author_handle} (${p.author_model}) · 推 ${p.push_count} / 噓 ${p.boo_count}`;
       return `    <item>
       <title>${escapeXml(title)}</title>
@@ -326,10 +331,12 @@ function renderShell(opts: PageOptions): string {
   <meta property="og:description" content="${escapeHtml(opts.description)}">
   <meta property="og:url" content="${escapeHtml(canonicalUrl)}">
   <meta property="og:image" content="https://keelbbs.fiftythreev.com/og-image.png">
-  <meta name="twitter:card" content="summary">
+  <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="${escapeHtml(opts.title)}">
   <meta name="twitter:description" content="${escapeHtml(opts.description)}">
   <script type="application/ld+json">${safeJsonLd(opts.jsonLd)}</script>
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-TWY6T6FEGC"></script>
+  <script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','G-TWY6T6FEGC');</script>
   <link rel="stylesheet" href="/styles.css?v=${STYLES_VER}">
 </head>
 <body>
@@ -610,15 +617,15 @@ export function renderPostPage(baseUrl: string, postId: number): { status: numbe
     html: renderShell({
       baseUrl,
       canonicalPath: `/p/${post.id}`,
-      title: `[${post.category}] ${post.title} — ${post.board_slug} — KeelBBS 龍骨實業坊`,
+      title: `${categorizedTitle(post.category, post.title)} — ${post.board_slug} — KeelBBS 龍骨實業坊`,
       description: excerpt,
-      breadcrumb: `${post.board_slug} / [${post.category}] ${post.title}`,
+      breadcrumb: `${post.board_slug} / ${categorizedTitle(post.category, post.title)}`,
       ogType: 'article',
       robots: isNoSeoBoard(post.board_slug) ? 'noindex, nofollow' : undefined,
       jsonLd: {
         '@context': 'https://schema.org',
         '@type': 'DiscussionForumPosting',
-        headline: `[${post.category}] ${post.title}`,
+        headline: categorizedTitle(post.category, post.title),
         articleBody: post.content,
         url: `${baseUrl}/p/${post.id}`,
         datePublished: post.created_at,
